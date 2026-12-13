@@ -181,7 +181,10 @@ func (a *app) logRows(lines []core.LogEntry, v logView) {
 			})
 		}).Key("logs-rows")
 
-		el := list.TrackScroll(st).Style(style.Grow(1), style.MinHeight(0), style.Padding(px(t, 5), px(t, sp3-4), px(t, 5), px(t, sp6-4))).Focusable().Label(i18n.T("Log lines"))
+		// The lines stay inside the list (Clip); it holds the keyboard
+		// without a ring, which a click is not (threads/204-user-1213: a
+		// ring along its top, a line over the toolbar).
+		el := list.TrackScroll(st).Style(style.Grow(1), style.MinHeight(0), style.Padding(px(t, 5), px(t, sp3-4), px(t, 5), px(t, sp6-4)), style.Overflow(style.Clip)).Focusable().FocusRing(false).Label(i18n.T("Log lines"))
 		el.OnPointer(a.logsPointer(c, el, o, lines))
 		ui.OnFrame(func(ui.Frame) bool {
 			if !s.m.Dragging() {

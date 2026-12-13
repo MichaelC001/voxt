@@ -61,6 +61,7 @@ type historyView struct {
 	stale   bool   // an entry changed while the page was not shown
 	err     string // the last read's error
 	sel     string // the entry in the details panel
+	keyRow  string // the row clicked last: ⌘C and ⌫ act on it (historyKeys)
 	// The Delete dialog: open, and the entry it deletes.
 	delAsk bool
 	delID  string
@@ -213,9 +214,14 @@ func (a *app) historyPage() {
 			case len(list) == 0:
 				a.historyEmpty()
 			default:
-				ui.List(list, func(e store.Entry) string { return e.ID }, func(e store.Entry, _ ui.ListRow) {
+				l := ui.List(list, func(e store.Entry) string { return e.ID }, func(e store.Entry, _ ui.ListRow) {
 					a.historyRow(e)
-				}).Key("hist-list").TrackScroll(a.scrollOf("page/hist-list")).Style(s.Grow(1), s.MinHeight(0), s.Gap(px(t, 2)), s.Padding(0, 0, px(t, sp4)))
+				}).Key("hist-list").TrackScroll(a.scrollOf("page/hist-list")).Style(s.Grow(1), s.MinHeight(0), s.Gap(px(t, 2)), s.Padding(0, 0, px(t, sp4)), s.Overflow(s.Clip))
+				// The list holds the keyboard for its rows (⌘C, ⌫ on the row
+				// clicked last), without a ring: a click is not keyboard
+				// navigation (macOS draws none then).
+				l.Focusable().FocusRing(false)
+				a.historyKeys(l)
 			}
 		})
 		cur := ""
@@ -304,10 +310,12 @@ func (a *app) historyRow(e store.Entry) {
 		row.Style(s.Background(k.Pressed))
 	}
 	row.OnClick(func() {
-		// A click on a row gives it the keyboard (⌘C, ⌫: history_menu.go),
-		// as a click in a list does on the Mac: MyGo gives none to a
-		// button clicked without Full Keyboard Access.
-		row.Focus()
+		// The keys act on the row clicked last (historyKeys): the list
+		// takes the keyboard as a click in it does on the Mac, the row
+		// itself without Full Keyboard Access. The row does not take it
+		// itself (Focus): that showed a focus ring and scrolled it into
+		// view, over the row under it (threads/204-user-1213).
+		h.keyRow = e.ID
 		if h.sel == e.ID {
 			h.sel = ""
 		} else {
@@ -350,4 +358,44 @@ func entryMarks(e store.Entry) {
 	case "copy":
 		tagChip(i18n.T("Copied")).Tooltip(i18n.T("Copied from the answer card"))
 	}
+}
+
+// historyKeys gives the list ⌘C and ⌫ for the row clicked last (keyRow),
+// as a focused row takes them (entryMenu): a click on a row focuses the
+// list, the row itself only under Full Keyboard Access.
+func (a *app) historyKeys(l ui.Element) {
+	h := &a.hist
+	entry := func() (store.Entry, bool) {
+		for _, e := range h.list {
+			if e.ID == h.keyRow {
+				return e, true
+			}
+		}
+		return store.Entry{}, false
+	}
+	l.ObserveInput(func(ev ui.InputEvent) {
+		if ev.Kind != ui.InputCommand || ev.Text != "copy" {
+			return
+		}
+		if e, ok := entry(); ok && entryCopyText(e) != "" {
+			a.copyEntry(entryCopyText(e))
+		}
+	})
+	l.OnKey(func(k ui.KeyEvent) bool {
+		e, ok := entry()
+		if !ok {
+			return false
+		}
+		switch {
+		case k.Mods == ui.Cmd && k.Key == ui.KeyC:
+			if text := entryCopyText(e); text != "" {
+				a.copyEntry(text)
+				return true
+			}
+		case k.Mods == 0 && (k.Key == ui.KeyBackspace || k.Key == ui.KeyDelete):
+			a.askDeleteEntry(e.ID)
+			return true
+		}
+		return false
+	})
 }
