@@ -216,7 +216,7 @@ func (a *app) historyPage() {
 			default:
 				l := ui.List(list, func(e store.Entry) string { return e.ID }, func(e store.Entry, _ ui.ListRow) {
 					a.historyRow(e)
-				}).Key("hist-list").TrackScroll(a.scrollOf("page/hist-list")).Style(s.Grow(1), s.MinHeight(0), s.Gap(px(t, 2)), s.Padding(0, 0, px(t, sp4)), s.Overflow(s.Clip))
+				}).Key("hist-list").TrackScroll(a.scrollOf("page/hist-list")).Style(s.Grow(1), s.MinHeight(0), s.Gap(px(t, 2)), s.Padding(0, 0, px(t, sp4)))
 				// The list holds the keyboard for its rows (⌘C, ⌫ on the row
 				// clicked last), without a ring: a click is not keyboard
 				// navigation (macOS draws none then).

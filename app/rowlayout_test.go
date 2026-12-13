@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"sort"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/hehehai/VoxtMini/internal/core"
 	"github.com/hehehai/VoxtMini/internal/i18n"
+	"github.com/hehehai/VoxtMini/internal/store"
 	"github.com/hehehai/VoxtMini/internal/uitext"
 )
 
@@ -150,4 +152,43 @@ func absd(a, b uint8) int {
 		return int(a - b)
 	}
 	return int(b - a)
+}
+
+// The lists scroll (#205: Overflow(Clip) in place of a List's Scroll
+// stopped them): History's with more entries than show, the wheel over it.
+func TestHistoryListScrolls(t *testing.T) {
+	a, _, tt := newTestApp(t)
+	now := time.Now()
+	for i := range 40 {
+		e := store.Entry{ID: fmt.Sprintf("01HISTSCROLL%014d", i), Kind: store.KindTranscribe, CreatedAt: now.Add(-time.Duration(i) * time.Minute),
+			Status: store.StatusDone, AppName: "Notes", Result: fmt.Sprintf("Entry number %d of the long list.", i), Delivery: "insert"}
+		if err := a.lib.store.History().Put(context.Background(), e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a.navigate("/history")
+	frames(tt)
+	first, ok := tt.AccessByRole(ui.RoleButton, "Entry number 0 of the long list.")
+	if !ok {
+		t.Fatalf("no first entry: %q", firstTexts(tt))
+	}
+	tt.Scroll(ui.Point{X: first.Bounds.X + 20, Y: first.Bounds.Y + 10}, 0, 300)
+	frames(tt)
+	if y := a.scrollOf("page/hist-list").Y(); y < 100 {
+		t.Errorf("History did not scroll: y %v", y)
+	}
+	if n, ok := tt.AccessByRole(ui.RoleButton, "Entry number 0 of the long list."); ok && n.Bounds.Y >= first.Bounds.Y {
+		t.Errorf("the first entry did not move up: %v → %v", first.Bounds.Y, n.Bounds.Y)
+	}
+}
+
+func TestLogListScrolls(t *testing.T) {
+	a, tt := logsApp(t, 80)
+	x, y := lineAt(t, tt, 80)
+	before := a.logSel.views[0].scrollState().Y()
+	tt.Scroll(ui.Point{X: x, Y: y}, 0, 300)
+	frames(tt)
+	if after := a.logSel.views[0].scrollState().Y(); after < before+100 {
+		t.Errorf("the log did not scroll: y %v → %v", before, after)
+	}
 }
