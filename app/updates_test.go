@@ -215,7 +215,7 @@ func see(t *testing.T, tt *ui.Tester, s string) {
 	if !ok {
 		t.Fatalf("no %q: %q", s, firstTexts(tt))
 	}
-	tt.Scroll(ui.Point{X: windowWidth*0.6, Y: windowHeight*0.5}, 0, r.Y-windowHeight*0.4)
+	tt.Scroll(ui.Point{X: windowWidth * 0.6, Y: windowHeight * 0.5}, 0, r.Y-windowHeight*0.4)
 	frames(tt)
 }
 

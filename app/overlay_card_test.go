@@ -271,14 +271,14 @@ func TestAnswerCardInteraction(t *testing.T) {
 	if !ok {
 		t.Fatalf("no answer bubble in %q", firstTexts(tt))
 	}
-	tt.MoveTo(ui.Point{X: r.X+r.W/2, Y: r.Y+r.H/2})
+	tt.MoveTo(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
 	frames(tt)
 	title, ok := tt.Find("Running late") // the bubble's heading, 12 inside it
 	if !ok {
 		t.Fatalf("no heading in %q", firstTexts(tt))
 	}
 	// Its Copy: 8 from the bubble's top right corner, 22 high.
-	tt.ClickAt(ui.Point{X: title.X-layout.BubblePadX+layout.BubbleW-8-10, Y: title.Y-layout.BubblePadY+8+11})
+	tt.ClickAt(ui.Point{X: title.X - layout.BubblePadX + layout.BubbleW - 8 - 10, Y: title.Y - layout.BubblePadY + 8 + 11})
 	frames(tt)
 	if tt.Clipboard() != "Running late\n\nSorry, I am running about ten minutes late: please start without me." || a.ov.bubbleCopied == "" {
 		t.Errorf("bubble copied %q", tt.Clipboard())

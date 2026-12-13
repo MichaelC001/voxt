@@ -91,7 +91,7 @@ func TestOnboardingSteps(t *testing.T) {
 	}
 	a.navigate("/settings/general")
 	frames(tt)
-	tt.Scroll(ui.Point{X: windowWidth*0.7, Y: windowHeight*0.6}, 0, 600) // the row is under the fold
+	tt.Scroll(ui.Point{X: windowWidth * 0.7, Y: windowHeight * 0.6}, 0, 600) // the row is under the fold
 	click(t, tt, "Open the setup guide")
 	if !a.ob.open || a.settingsOpen || a.ob.step != obWelcome {
 		t.Errorf("reopen: %v %v %d", a.ob.open, a.settingsOpen, a.ob.step)

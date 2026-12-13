@@ -280,7 +280,7 @@ func clickSwitch(t *testing.T, tt *ui.Tester, title string) {
 	if !ok {
 		t.Fatalf("no %q", title)
 	}
-	tt.ClickAt(ui.Point{X: float32(windowWidth-24-18), Y: r.Y+r.H/2})
+	tt.ClickAt(ui.Point{X: float32(windowWidth - 24 - 18), Y: r.Y + r.H/2})
 	frames(tt)
 }
 
@@ -369,7 +369,7 @@ func transcribeShots(a *app, tt *ui.Tester, save func(string)) {
 		frames(tt)
 		w, h := snapshotSize()
 		for range 5 {
-			tt.Scroll(ui.Point{X: float32(w)-100, Y: float32(h)/2}, 0, 2000)
+			tt.Scroll(ui.Point{X: float32(w) - 100, Y: float32(h) / 2}, 0, 2000)
 			frames(tt)
 		}
 		save("page-transcribe-try-" + string(st))
@@ -500,7 +500,7 @@ func TestFeatureHeaderAdd(t *testing.T) {
 					t.Errorf("%v %s %s: Add a shortcut at %+v", size, lang, f, br)
 				}
 				n := len(hotkey.HotkeysOf(a.prefs.Features, f))
-				tt.ClickAt(ui.Point{X: br.X+br.W/2, Y: br.Y+br.H/2})
+				tt.ClickAt(ui.Point{X: br.X + br.W/2, Y: br.Y + br.H/2})
 				frames(tt)
 				if got := len(hotkey.HotkeysOf(a.prefs.Features, f)); got != n+1 {
 					t.Errorf("%v %s %s: %d shortcuts after Add, had %d", size, lang, f, got, n)

@@ -51,8 +51,8 @@ type soundsState struct {
 		seq        int    // numbers the previews: a preview's timer ends only its own
 		// playing is the choice a preview plays until playingEnd (the
 		// picker's ▶ in the accent).
-		playing string
-		pickers map[string]*soundPickerState
+		playing    string
+		pickers    map[string]*soundPickerState
 		playingEnd time.Time
 	}
 	soundCat *sounds.Catalog // the family's sounds this build has (nil: none)
@@ -349,7 +349,7 @@ func (a *app) tryButton(key string) ui.Element {
 	if key == recordStopEvent.ID {
 		tip = i18n.T("Try the stop sound")
 	}
-	b := ghostBase().Key("try-" + key).Style(
+	b := ghostBase().Key("try-"+key).Style(
 		style.Width(px(t, 28)), style.Height(px(t, 28)),
 		style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true),
 		style.TextColor(k.Text2),

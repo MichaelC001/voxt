@@ -101,7 +101,7 @@ func TestMenuBarOrDock(t *testing.T) {
 	a, _, tt := newTestApp(t)
 	a.navigate("/settings/general")
 	frames(tt)
-	tt.Scroll(ui.Point{X: windowWidth/2, Y: windowHeight/2}, 0, 400)
+	tt.Scroll(ui.Point{X: windowWidth / 2, Y: windowHeight / 2}, 0, 400)
 	frames(tt)
 	menuNote := "Required while the Dock icon is off."
 	dockNote := "Required while the menu bar icon is off."
@@ -114,7 +114,7 @@ func TestMenuBarOrDock(t *testing.T) {
 	dw, _ := settingsDialogSize(ui.LightTheme(), windowWidth, windowHeight)
 	right := (windowWidth + dw) / 2
 	for x := right - 28; x > right-64; x -= 4 {
-		tt.ClickAt(ui.Point{X: x, Y: r.Y+r.H/2})
+		tt.ClickAt(ui.Point{X: x, Y: r.Y + r.H/2})
 	}
 	frames(tt)
 	if !a.prefs.General.MenuBar {
@@ -144,8 +144,8 @@ func TestMenuBarOrDock(t *testing.T) {
 // true.
 func clickDialogSwitch(t *testing.T, tt *ui.Tester, title string, on func() bool) {
 	t.Helper()
-	frames(tt)                                       // laid out: the scroll finds its scroller
-	tt.Scroll(ui.Point{X: windowWidth/2, Y: windowHeight/2}, 0, 400) // the row to the dialog's middle
+	frames(tt)                                                           // laid out: the scroll finds its scroller
+	tt.Scroll(ui.Point{X: windowWidth / 2, Y: windowHeight / 2}, 0, 400) // the row to the dialog's middle
 	frames(tt)
 	r, ok := tt.Find(title)
 	if !ok {
@@ -154,7 +154,7 @@ func clickDialogSwitch(t *testing.T, tt *ui.Tester, title string, on func() bool
 	dw, _ := settingsDialogSize(ui.LightTheme(), windowWidth, windowHeight)
 	right := (windowWidth + dw) / 2
 	for x := right - 16; x > right-120; x -= 4 {
-		tt.ClickAt(ui.Point{X: x, Y: r.Y+r.H/2})
+		tt.ClickAt(ui.Point{X: x, Y: r.Y + r.H/2})
 		frames(tt)
 		if on() {
 			return

@@ -34,7 +34,7 @@ func newSoundsRig(t *testing.T) *soundsRig {
 	frames(tt)
 	// The dialog is settingsMaxH high: scrolled to its end, the sounds
 	// show whole.
-	tt.Scroll(ui.Point{X: windowWidth*0.6, Y: 700}, 0, 1000)
+	tt.Scroll(ui.Point{X: windowWidth * 0.6, Y: 700}, 0, 1000)
 	frames(tt)
 	return r
 }

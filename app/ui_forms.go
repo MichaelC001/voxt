@@ -115,11 +115,11 @@ func dialogFrame(key string, open *ui.Signal[bool], title, sub string, width flo
 					open.Set(false)
 				})
 			})
-			ui.ScrollView().Key(key + "-body").Style(style.Grow(1), style.Shrink(1), style.MinHeight(0)).Children(func() {
+			ui.ScrollView().Key(key+"-body").Style(style.Grow(1), style.Shrink(1), style.MinHeight(0)).Children(func() {
 				ui.Column().Style(style.Padding(px(t, sp2), px(t, sp6), px(t, sp4)), style.Gap(px(t, sp2))).Children(body)
 			})
 			ui.Box().Style(style.Height(1), style.Background(k.Line), style.NoShrink(true))
-			ui.Row().Key(key + "-footer").Style(style.NoShrink(true), style.Align(style.Center), style.Padding(px(t, sp3), px(t, sp6)), style.Gap(px(t, sp2))).Children(footer)
+			ui.Row().Key(key+"-footer").Style(style.NoShrink(true), style.Align(style.Center), style.Padding(px(t, sp3), px(t, sp6)), style.Gap(px(t, sp2))).Children(footer)
 		})
 	})
 }

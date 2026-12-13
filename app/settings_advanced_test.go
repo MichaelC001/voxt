@@ -87,7 +87,7 @@ func clickFold(t *testing.T, tt *ui.Tester) {
 	t.Helper()
 	frames(tt)
 	if r, ok := tt.Find("Advanced"); ok {
-		tt.Scroll(ui.Point{X: windowWidth*0.6, Y: windowHeight*0.5}, 0, r.Y-windowHeight*0.3)
+		tt.Scroll(ui.Point{X: windowWidth * 0.6, Y: windowHeight * 0.5}, 0, r.Y-windowHeight*0.3)
 	}
 	click(t, tt, "Advanced")
 }

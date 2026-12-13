@@ -91,7 +91,7 @@ func pressOn(t *testing.T, tt *ui.Tester, s string) {
 	if !ok {
 		t.Fatalf("no %q: %q", s, firstTexts(tt))
 	}
-	tt.ClickAt(ui.Point{X: r.X+r.W/2, Y: r.Y+r.H/2})
+	tt.ClickAt(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
 	frames(tt)
 }
 

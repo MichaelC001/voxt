@@ -195,16 +195,16 @@ func TestLogsDrag(t *testing.T) {
 	x, y := lineAt(t, tt, 2)
 	tt.Press(ui.Point{X: x, Y: y}, 0)
 	_, y4 := lineAt(t, tt, 4)
-	tt.MoveTo(ui.Point{X: x, Y: y+2}) // within the slop: still a click to be
+	tt.MoveTo(ui.Point{X: x, Y: y + 2}) // within the slop: still a click to be
 	frames(tt)
 	wantSelected(t, a)
-	tt.MoveTo(ui.Point{X: x+10, Y: y4})
+	tt.MoveTo(ui.Point{X: x + 10, Y: y4})
 	frames(tt)
 	wantSelected(t, a, "line 2", "line 3", "line 4")
 	if !has(tt, "3 lines selected") {
 		t.Errorf("header while dragging: %q", firstTexts(tt))
 	}
-	tt.Release(ui.Point{X: x+10, Y: y4})
+	tt.Release(ui.Point{X: x + 10, Y: y4})
 	frames(tt)
 	wantSelected(t, a, "line 2", "line 3", "line 4")
 	if tt.Clipboard() != "" {
@@ -344,7 +344,7 @@ func TestLogsKeys(t *testing.T) {
 	if !ok {
 		t.Fatal("no filter")
 	}
-	tt.ClickAt(ui.Point{X: f.Bounds.X+12, Y: f.Bounds.Y+f.Bounds.H/2})
+	tt.ClickAt(ui.Point{X: f.Bounds.X + 12, Y: f.Bounds.Y + f.Bounds.H/2})
 	frames(tt)
 	tt.Key(ui.Cmd, ui.KeyA)
 	frames(tt)
@@ -409,8 +409,8 @@ func TestLogsDragScrolls(t *testing.T) {
 	x, y := lineAt(t, tt, 80) // the newest, at the top
 	h := float32(windowHeight)
 	tt.Press(ui.Point{X: x, Y: y}, 0)
-	tt.MoveTo(ui.Point{X: x, Y: y+20})
-	tt.MoveTo(ui.Point{X: x, Y: h-2}) // at the window's bottom, under the log's edge
+	tt.MoveTo(ui.Point{X: x, Y: y + 20})
+	tt.MoveTo(ui.Point{X: x, Y: h - 2}) // at the window's bottom, under the log's edge
 	tt.Advance(2 * time.Second)
 	frames(tt)
 	st := a.logSel.views[logPage].scrollState()
@@ -421,7 +421,7 @@ func TestLogsDragScrolls(t *testing.T) {
 	if n < 20 {
 		t.Errorf("the drag selected %d lines while scrolling", n)
 	}
-	tt.Release(ui.Point{X: x, Y: h-2})
+	tt.Release(ui.Point{X: x, Y: h - 2})
 	frames(tt)
 	if got := a.logSel.m.Count(); got != n || tt.Clipboard() != "" {
 		t.Errorf("after the release %d lines, clipboard %q", got, tt.Clipboard())

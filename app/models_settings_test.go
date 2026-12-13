@@ -190,7 +190,7 @@ func clickRowEnd(t *testing.T, tt *ui.Tester, title string) {
 	}
 	w := float32(windowWidth)
 	pw := min(w-2*sp6, 520)
-	tt.ClickAt(ui.Point{X: (w+pw)/2-sp6-12, Y: r.Y+r.H/2})
+	tt.ClickAt(ui.Point{X: (w+pw)/2 - sp6 - 12, Y: r.Y + r.H/2})
 	frames(tt)
 }
 
@@ -203,6 +203,6 @@ func clickBelow(t *testing.T, tt *ui.Tester, label string) {
 	if !ok {
 		t.Fatalf("no %q", label)
 	}
-	tt.ClickAt(ui.Point{X: r.X+8, Y: r.Y+r.H+16})
+	tt.ClickAt(ui.Point{X: r.X + 8, Y: r.Y + r.H + 16})
 	frames(tt)
 }

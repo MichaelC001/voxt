@@ -209,7 +209,7 @@ func TestOnboardingAlternative(t *testing.T) {
 func obScrollTo(tt *ui.Tester, s string) {
 	frames(tt)
 	if r, ok := tt.Find(s); ok {
-		tt.Scroll(ui.Point{X: windowWidth/2, Y: windowHeight/2}, 0, r.Y-windowHeight/2)
+		tt.Scroll(ui.Point{X: windowWidth / 2, Y: windowHeight / 2}, 0, r.Y-windowHeight/2)
 		frames(tt)
 	}
 }

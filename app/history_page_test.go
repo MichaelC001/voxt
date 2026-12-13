@@ -416,6 +416,6 @@ func clickSegment(t *testing.T, tt *ui.Tester, label string, i, n int) {
 	if !ok {
 		t.Fatalf("no %q", label)
 	}
-	tt.ClickAt(ui.Point{X: r.X+r.W*(float32(i)+0.5)/float32(n), Y: r.Y+r.H/2})
+	tt.ClickAt(ui.Point{X: r.X + r.W*(float32(i)+0.5)/float32(n), Y: r.Y + r.H/2})
 	frames(tt)
 }

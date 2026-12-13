@@ -429,7 +429,7 @@ func homeShots(a *app, tt *ui.Tester, save func(string)) {
 	save("page-home-ready")
 	w, h := snapshotSize()
 	for range 5 {
-		tt.Scroll(ui.Point{X: float32(w)-100, Y: float32(h)/2}, 0, 2000)
+		tt.Scroll(ui.Point{X: float32(w) - 100, Y: float32(h) / 2}, 0, 2000)
 		frames(tt)
 	}
 	save("page-home-ready-end")

@@ -1,9 +1,9 @@
 package main
 
 import (
-	"github.com/egoist/mygo/ui"
 	"context"
 	"encoding/json"
+	"github.com/egoist/mygo/ui"
 	"os"
 	"path/filepath"
 	"strings"
