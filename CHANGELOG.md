@@ -4,6 +4,32 @@ All notable changes to VoxtMini. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+## [0.1.0-beta.15] - 2026-12-13
+
+### Fixed
+
+- The sidebar no longer shows a white card behind each item, and the spacing between its sections is back to what it was; the chosen item keeps its grey under the pointer instead of turning into a white (or black) bar.
+- **Settings → Overlay style**: the preview shows the desktop picture again instead of a dark fill, and scales with the window.
+- Pages, side panels and lists keep their scroll position when something changes, including the constant refreshes while “Try it” records and every minute on History; open menus stay open and typing in a search field (with an input method too) is no longer interrupted.
+- Resizing the window is smoother: the window is only rearranged when its layout actually changes.
+- Clicking a row in History, or a line in the logs, no longer draws a focus ring or covers the row below it; ⌘C and Delete still act on the row you clicked.
+- With the sidebar showing icons only, the notifications popover sits where it did before, clear of its button.
+- One notification shows at a time again: a new one takes the place of the one showing.
+- Clicking a button no longer takes the keyboard away from where you were typing or choosing, as in other Mac apps.
+
+### 中文
+
+#### 修复
+
+- 侧栏每一项后面不再出现白色卡片，分组之间的间距恢复原样；选中项在指针悬停时保持灰色，不再变成白色（或黑色）的长条。
+- **设置 → 浮窗样式**：预览重新显示桌面图片，不再被深色铺满，并会随窗口缩放。
+- 页面、侧面板和列表在内容变化时保持滚动位置，包括“试一试”录音时的持续刷新和历史页每分钟的刷新；打开的菜单不会被关掉，在搜索框里输入（包括使用输入法时）也不会被打断。
+- 调整窗口大小更流畅：只在布局真正需要变化时才重新排布。
+- 在历史页或日志页点击一行后，不再出现焦点框，也不会盖住下一行；⌘C 和删除键仍作用于你点的那一行。
+- 只显示图标时，通知弹层回到原来的位置，不再压住它的按钮。
+- 恢复一次只显示一条提示：新的提示会替换正在显示的那条。
+- 点击按钮不再抢走你正在输入或选择的位置的键盘焦点，与其他 Mac 应用一致。
+
 ## [0.1.0-beta.14] - 2026-12-10
 
 ### Added
