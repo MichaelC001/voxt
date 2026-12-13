@@ -22,7 +22,7 @@ This repository held Voxt (Swift) until the tag `voxt-final`; everything since i
 
 ## Commands
 
-Run from `VoxtMini/`; Go 1.27.4 (`GOTOOLCHAIN=auto` fetches it).
+Run from `VoxtMini/`; Go 1.27.5 (`GOTOOLCHAIN=auto` fetches it).
 
 ```sh
 CGO_ENABLED=0 go test ./...                                  # all tests (Linux and Mac)
