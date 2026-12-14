@@ -63,12 +63,10 @@ func (r Request) validate() error {
 	default:
 		return fmt.Errorf("unknown action %q", r.Action)
 	}
-	if r.Feature != "" {
-		switch r.Feature {
-		case string(store.KindTranscribe), string(store.KindTranslate), string(store.KindRewrite):
-		default:
-			return fmt.Errorf("unknown feature %q", r.Feature)
-		}
+	switch r.Feature {
+	case "", string(store.KindTranscribe), string(store.KindTranslate), string(store.KindRewrite):
+	default:
+		return fmt.Errorf("unknown feature %q", r.Feature)
 	}
 	switch r.Fallback {
 	case "", session.DeviceFallbackDefault, session.DeviceFallbackFail:
@@ -84,18 +82,7 @@ func (r Request) validate() error {
 }
 
 // Result is the outcome of Trigger.
-type Result struct {
-	OK        bool
-	Error     string
-	SessionID string
-	Feature   string
-	State     string
-	Text      string
-	Delivered bool
-	Debounced bool
-	Device    *ctlbridge.DeviceInfo
-	Focus     *ctlbridge.FocusInfo
-}
+type Result = ctlbridge.ControlResponse
 
 // Config wires Service to the session manager and platform lookups.
 type Config struct {
@@ -123,6 +110,9 @@ func New(cfg Config) *Service {
 	if cfg.Settings == nil {
 		cfg.Settings = settings.Defaults
 	}
+	if cfg.Start == nil && cfg.Session != nil {
+		cfg.Start = cfg.Session.Start
+	}
 	if cfg.Log == nil {
 		cfg.Log = func(string, string) {}
 	}
@@ -132,23 +122,27 @@ func New(cfg Config) *Service {
 	return &Service{
 		cfg:        cfg,
 		lastToggle: map[string]time.Time{},
-		notifyCh:   make(chan struct{}),
 	}
 }
 
 // Notify wakes any Trigger(..., Wait: true) callers after a session snapshot changes.
 func (s *Service) Notify(_ session.Snapshot) {
 	s.mu.Lock()
-	close(s.notifyCh)
-	s.notifyCh = make(chan struct{})
+	// Most snapshots have no waiting caller (including ordinary dictation).
+	if s.notifyCh != nil {
+		close(s.notifyCh)
+		s.notifyCh = nil
+	}
 	s.mu.Unlock()
 }
 
 func (s *Service) waitSignal() <-chan struct{} {
 	s.mu.Lock()
-	ch := s.notifyCh
-	s.mu.Unlock()
-	return ch
+	defer s.mu.Unlock()
+	if s.notifyCh == nil {
+		s.notifyCh = make(chan struct{})
+	}
+	return s.notifyCh
 }
 
 // Trigger executes req against the session manager.
@@ -172,8 +166,9 @@ func (s *Service) Trigger(ctx context.Context, req Request) (Result, error) {
 	}
 
 	if req.Action == ActionToggle {
-		if s.debounced(req.Source) {
-			cur := s.cfg.Session.Current()
+		debounced := s.debounced(req.Source)
+		cur := s.cfg.Session.Current()
+		if debounced {
 			return Result{
 				OK:        true,
 				SessionID: cur.ID,
@@ -183,7 +178,6 @@ func (s *Service) Trigger(ctx context.Context, req Request) (Result, error) {
 				Device:    deviceFromSnap(cur),
 			}, nil
 		}
-		cur := s.cfg.Session.Current()
 		switch {
 		case cur.State == session.Recording:
 			req.Action = ActionStop
@@ -233,15 +227,11 @@ func (s *Service) doStart(ctx context.Context, req Request) (Result, error) {
 		Clipboard:      req.Deliver == "clipboard",
 	}
 	var focusInfo *ctlbridge.FocusInfo
-	if s.cfg.Focus != nil {
-		fctx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
-		if fr, err := s.cfg.Focus(fctx); err == nil {
-			focusInfo = focusFromProto(fr)
-			if fr.App != nil && fr.App.PID != 0 {
-				startReq.Target = *fr.App
-			}
+	if fr, err := s.queryFocus(ctx); err == nil {
+		focusInfo = focusFromProto(fr)
+		if fr.App != nil && fr.App.PID != 0 {
+			startReq.Target = *fr.App
 		}
-		cancel()
 	}
 	if startReq.Target.PID == 0 && s.cfg.Frontmost != nil {
 		fctx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
@@ -255,7 +245,7 @@ func (s *Service) doStart(ctx context.Context, req Request) (Result, error) {
 		if req.WaitDeviceSet {
 			waitMS = clampWaitMS(req.WaitDeviceMS)
 		}
-		if strings.EqualFold(req.Fallback, session.DeviceFallbackFail) && s.cfg.Devices != nil {
+		if req.Fallback == session.DeviceFallbackFail && s.cfg.Devices != nil {
 			if err := s.requireDevice(ctx, req.Device, waitMS); err != nil {
 				return Result{Error: err.Error()}, err
 			}
@@ -266,11 +256,7 @@ func (s *Service) doStart(ctx context.Context, req Request) (Result, error) {
 			WaitMS:   waitMS,
 		}
 	}
-	startFn := s.cfg.Session.Start
-	if s.cfg.Start != nil {
-		startFn = s.cfg.Start
-	}
-	id, err := startFn(startReq)
+	id, err := s.cfg.Start(startReq)
 	if err != nil {
 		return Result{Error: err.Error()}, err
 	}
@@ -343,17 +329,28 @@ func (s *Service) doStop(ctx context.Context, req Request) (Result, error) {
 
 func (s *Service) doCancel() (Result, error) {
 	cur := s.cfg.Session.Current()
-	if cur.State.Live() {
-		s.cfg.Session.Cancel(cur.ID)
+	if !cur.State.Live() {
+		return Result{OK: true, State: string(cur.State)}, nil
+	}
+	if s.cfg.Session.Cancel(cur.ID) {
 		return Result{OK: true, SessionID: cur.ID, Feature: string(cur.Kind), State: string(session.Cancelled)}, nil
 	}
-	return Result{OK: true, State: string(cur.State)}, nil
+	// Delivery may already be committed. Report only this session's state,
+	// never its text or the state of a replacement session.
+	err := errors.New("too late to cancel the session")
+	res := Result{Error: err.Error(), SessionID: cur.ID, Feature: string(cur.Kind)}
+	if after := s.cfg.Session.Current(); after.ID == cur.ID {
+		res.State = string(after.State)
+	}
+	return res, err
 }
 
 func (s *Service) waitForEnd(ctx context.Context, id string) (Result, error) {
 	ticker := time.NewTicker(25 * time.Millisecond)
 	defer ticker.Stop()
 	for {
+		// Subscribe before reading so a completion between the two cannot be lost.
+		sig := s.waitSignal()
 		cur := s.cfg.Session.Current()
 		if cur.ID == id && cur.State.Ended() {
 			return resultFromEnded(cur), nil
@@ -362,7 +359,6 @@ func (s *Service) waitForEnd(ctx context.Context, id string) (Result, error) {
 			// Another session replaced it.
 			return Result{OK: false, Error: "session replaced", SessionID: id, State: string(cur.State)}, nil
 		}
-		sig := s.waitSignal()
 		select {
 		case <-ctx.Done():
 			return Result{Error: ctx.Err().Error(), SessionID: id, State: string(cur.State)}, ctx.Err()
@@ -372,14 +368,23 @@ func (s *Service) waitForEnd(ctx context.Context, id string) (Result, error) {
 	}
 }
 
+// A result in Delivering can still be cancelled during the focus check.
+// Neither a status poll nor a waiter should get uncommitted text.
+func resultText(sn session.Snapshot) string {
+	if sn.State != session.Done {
+		return ""
+	}
+	return sn.Result
+}
+
 func resultFromEnded(sn session.Snapshot) Result {
 	res := Result{
 		OK:        sn.State == session.Done,
 		SessionID: sn.ID,
 		Feature:   string(sn.Kind),
 		State:     string(sn.State),
-		Text:      sn.Result,
-		Delivered: sn.Inserted || (sn.State == session.Done && sn.Result != "" && !sn.Card),
+		Text:      resultText(sn),
+		Delivered: sn.Inserted || sn.Copied,
 		Device:    deviceFromSnap(sn),
 	}
 	if sn.Problem != nil && sn.State != session.Done {
@@ -403,7 +408,7 @@ func (s *Service) Status() Result {
 		SessionID: cur.ID,
 		Feature:   string(cur.Kind),
 		State:     string(cur.State),
-		Text:      cur.Result,
+		Text:      resultText(cur),
 		Device:    deviceFromSnap(cur),
 	}
 }
@@ -450,16 +455,20 @@ func (s *Service) Focus(ctx context.Context) (*ctlbridge.FocusInfo, error) {
 	if !s.cfg.Settings().Trigger.Enabled {
 		return nil, ErrDisabled
 	}
-	if s.cfg.Focus == nil {
-		return nil, errors.New("focus query unavailable")
-	}
-	fctx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
-	defer cancel()
-	fr, err := s.cfg.Focus(fctx)
+	fr, err := s.queryFocus(ctx)
 	if err != nil {
 		return nil, err
 	}
 	return focusFromProto(fr), nil
+}
+
+func (s *Service) queryFocus(ctx context.Context) (proto.FocusResult, error) {
+	if s.cfg.Focus == nil {
+		return proto.FocusResult{}, errors.New("focus query unavailable")
+	}
+	fctx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+	defer cancel()
+	return s.cfg.Focus(fctx)
 }
 
 func focusFromProto(fr proto.FocusResult) *ctlbridge.FocusInfo {

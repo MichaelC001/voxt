@@ -12,7 +12,7 @@ package main
 // never interrupted.
 //
 // The pressure is read with sysctl (macx.ReadSystemMemory, microseconds)
-// every pressurePoll while a model is loaded, never otherwise. When each
+// every pressurePoll once an idle model can be unloaded. When each
 // model last went idle comes from the runtimes' resident events
 // (modelEvents, family_runtime.go). Goroutine-safe: the events and the
 // checks run on goroutines of their own.
@@ -20,7 +20,6 @@ package main
 import (
 	"fmt"
 	"log"
-	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -32,77 +31,78 @@ import (
 )
 
 const (
-	// pressurePoll is how often the memory is read while a model is loaded.
+	// pressurePoll is how often the memory is read while a model is eligible.
 	pressurePoll = 30 * time.Second
 	// pressureIdle is how long a model must be idle to go under pressure.
 	pressureIdle = time.Minute
 )
 
-// sysMemory reads the Mac's memory (a test seam; an error off a Mac).
-var sysMemory = macx.ReadSystemMemory
-
-// idleMark is a loaded model's use: busy, or idle since when.
-type idleMark struct {
-	busy  bool
-	since time.Time
-}
-
-// pressureBook is the loaded models' uses and the check's timer.
+// pressureBook tracks idle models even on a fixed setting: switching
+// back to Automatic must not forget how long they have been idle.
 type pressureBook struct {
-	mu      sync.Mutex
-	models  map[string]idleMark
-	ticking bool // a check is due (a model is loaded)
-	// after schedules the next check (tests: by hand); nil: time.AfterFunc.
-	after func(d time.Duration, fn func())
+	mu             sync.Mutex
+	fixed          bool
+	idle           map[string]time.Time
+	timer          *time.Timer
+	due, pollAfter time.Time
+	seq            uint64                            // rejects a stopped timer whose callback already started
+	read           func() (macx.SystemMemory, error) // tests; nil: macx.ReadSystemMemory
 }
 
-// noteModel records a runtime's event; the first model loaded starts the
-// checks.
+// pressureKeep runs on startup and on a saved change, not on every
+// resident event (reading the settings makes a deep copy).
+func (a *app) pressureKeep(m settings.Models) {
+	b := &a.pressure
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	_, auto := m.KeepFor()
+	b.fixed = !auto
+	a.schedulePressure()
+}
+
 func (a *app) noteModel(ev resident.Event, now time.Time) {
 	b := &a.pressure
 	b.mu.Lock()
-	if b.models == nil {
-		b.models = map[string]idleMark{}
+	defer b.mu.Unlock()
+	if ev.Kind == resident.Idle {
+		if b.idle == nil {
+			b.idle = make(map[string]time.Time)
+		}
+		b.idle[ev.ID] = now
+	} else { // Loaded (busy until Idle), Busy or Unloaded
+		delete(b.idle, ev.ID)
 	}
-	switch ev.Kind {
-	case resident.Loaded, resident.Busy:
-		b.models[ev.ID] = idleMark{busy: true}
-	case resident.Idle:
-		b.models[ev.ID] = idleMark{since: now}
-	case resident.Unloaded:
-		delete(b.models, ev.ID)
-	}
-	start := len(b.models) > 0 && !b.ticking
-	if start {
-		b.ticking = true
-	}
-	b.mu.Unlock()
-	if start {
-		a.schedulePressure()
-	}
-}
-
-func (a *app) schedulePressure() {
-	if after := a.pressure.after; after != nil {
-		after(pressurePoll, a.pressureTick)
-		return
-	}
-	time.AfterFunc(pressurePoll, a.pressureTick)
-}
-
-// pressureTick is a check; the next one is scheduled while a model is
-// loaded.
-func (a *app) pressureTick() {
-	b := &a.pressure
-	b.mu.Lock()
-	if len(b.models) == 0 {
-		b.ticking = false
-		b.mu.Unlock()
-		return
-	}
-	b.mu.Unlock()
-	a.checkPressure(time.Now())
 	a.schedulePressure()
+}
+
+// schedulePressure (mu held) sleeps until the oldest idle model qualifies,
+// then checks every pressurePoll. Recompute on events and setting changes.
+func (a *app) schedulePressure() {
+	b := &a.pressure
+	var due time.Time
+	if !b.fixed {
+		for _, since := range b.idle {
+			if d := since.Add(pressureIdle); due.IsZero() || d.Before(due) {
+				due = d
+			}
+		}
+		if !due.IsZero() && due.Before(b.pollAfter) {
+			due = b.pollAfter
+		}
+	}
+	if due.Equal(b.due) {
+		return
+	}
+	if b.timer != nil {
+		b.timer.Stop()
+		b.timer = nil
+	}
+	b.due = due
+	b.seq++
+	if !due.IsZero() {
+		seq := b.seq
+		b.timer = time.AfterFunc(time.Until(due), func() { a.pressureTick(seq, time.Now()) })
+	}
 }
 
 // shortOfMemory reports whether m says the Mac is short of memory:
@@ -114,13 +114,13 @@ func shortOfMemory(m macx.SystemMemory) bool {
 // pressureUnloads are the models to unload now: with keep Automatic, no
 // session running and the Mac short of memory, those idle for
 // pressureIdle, in id order.
-func pressureUnloads(marks map[string]idleMark, now time.Time, keep settings.Models, live bool, m macx.SystemMemory) []string {
+func pressureUnloads(idle map[string]time.Time, now time.Time, keep settings.Models, live bool, m macx.SystemMemory) []string {
 	if _, auto := keep.KeepFor(); !auto || live || !shortOfMemory(m) {
 		return nil
 	}
 	var out []string
-	for id, mk := range marks {
-		if !mk.busy && now.Sub(mk.since) >= pressureIdle {
+	for id, since := range idle {
+		if now.Sub(since) >= pressureIdle {
 			out = append(out, id)
 		}
 	}
@@ -128,30 +128,54 @@ func pressureUnloads(marks map[string]idleMark, now time.Time, keep settings.Mod
 	return out
 }
 
-// checkPressure reads the memory and unloads the idle models it should,
-// with a line in the log.
-func (a *app) checkPressure(now time.Time) {
-	if _, auto := a.keepSetting().KeepFor(); !auto {
-		return // no system call either
-	}
-	m, err := sysMemory()
-	if err != nil {
-		return
-	}
+// Reserve the next poll before doing any work. Unloads can send events
+// immediately; another idle model must not trigger a second check. A
+// session skips this read but may need a check after it ends.
+func (a *app) pressureTick(seq uint64, now time.Time) {
 	b := &a.pressure
 	b.mu.Lock()
-	marks := maps.Clone(b.models)
-	b.mu.Unlock()
-	ids := pressureUnloads(marks, now, a.keepSetting(), a.sessionLive(), m)
-	if len(ids) == 0 {
+	if seq != b.seq || b.timer == nil || now.Before(b.due) {
+		b.mu.Unlock()
 		return
 	}
+	b.pollAfter = now.Add(pressurePoll)
+	a.schedulePressure()
+	seq = b.seq
+	b.mu.Unlock()
+	if a.sessionLive() {
+		return
+	}
+	if _, auto := a.keepSetting().KeepFor(); !auto {
+		return
+	}
+	read := b.read
+	if read == nil {
+		read = macx.ReadSystemMemory
+	}
+	m, err := read()
+	if err != nil || !shortOfMemory(m) {
+		return
+	}
+	keep, live := a.keepSetting(), a.sessionLive()
+	b.mu.Lock()
+	ids := pressureUnloads(b.idle, now, keep, live, m)
+	b.mu.Unlock()
 	var what []string
 	for _, id := range ids {
-		what = append(what, fmt.Sprintf("%s (idle %s)", id, now.Sub(marks[id].since).Round(time.Second)))
+		// The check or a previous unload may have raced a new use.
+		b.mu.Lock()
+		since, ok := b.idle[id]
+		idle := seq == b.seq && ok && now.Sub(since) >= pressureIdle
+		b.mu.Unlock()
+		if !idle || a.sessionLive() {
+			continue
+		}
+		what = append(what, fmt.Sprintf("%s (idle %s)", id, now.Sub(since).Round(time.Second)))
 		a.unloadIdleModel(id) // family_runtime.go: never one in use
 	}
-	log.Printf("models: %s: unloading the idle %s", m, strings.Join(what, ", "))
+	if len(what) > 0 {
+		log.Printf("models: %s: unloading the idle %s", m, strings.Join(what, ", "))
+	}
 }
 
 // sessionLive reports whether a session runs (goroutine-safe): its

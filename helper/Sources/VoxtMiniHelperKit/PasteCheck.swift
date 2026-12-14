@@ -39,6 +39,14 @@ public enum FieldChange: Equatable, Sendable {
 }
 
 public enum PasteChecker {
+    /// Focus reports a length, not a digest. Avoid asking for the document
+    /// when the element already reports its character count.
+    public static func focusLength(secure: Bool, count: Int?, value: () -> String?) -> Int {
+        if secure { return 0 }
+        if let count, count >= 0 { return count }
+        return value()?.utf16.count ?? 0
+    }
+
     /// Whether after differs from before in what both could read: the
     /// value's length or digest, the selection, or the text marker (a caret
     /// moves after a paste even where the value is not readable, as in

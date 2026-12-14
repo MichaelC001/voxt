@@ -100,8 +100,7 @@ func Check(f settings.Features) []Problem {
 	}
 	var out []Problem
 	var seen []entry
-	all := append(append([]string{}, Features...), PasteLast)
-	for _, feat := range all {
+	for _, feat := range AllFeatures {
 		for i, h := range HotkeysOf(f, feat) {
 			c, err := Parse(h.Keys)
 			if err != nil {

@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"iter"
 	"net/http"
 	"slices"
 	"sync"
@@ -147,16 +148,11 @@ func (m *Manager) Store() *fammodels.Store { return m.store }
 
 // Lookup is the model of id in the Manager's catalogue.
 func (m *Manager) Lookup(id string) (Model, bool) {
-	for _, mod := range m.catalog {
-		if mod.ID == id {
-			return mod, true
-		}
-	}
-	return Model{}, false
+	return lookup(m.catalog, id)
 }
 
 // Catalog is the Manager's catalogue.
-func (m *Manager) Catalog() []Model { return slices.Clone(m.catalog) }
+func (m *Manager) Catalog() iter.Seq2[int, Model] { return slices.All(m.catalog) }
 
 // Installed says whether model id is VoxtMini's to use (memory only).
 func (m *Manager) Installed(id string) bool {
@@ -203,37 +199,29 @@ func (m *Manager) refresh() {
 	defer m.refreshMu.Unlock()
 	tombs, _ := m.store.ApplyTombstones()
 	all, _ := m.store.Claims()
-	survey := map[fammodels.Ref][]string{}
-	var want []fammodels.Claim
-	for _, mod := range m.catalog {
-		want = append(want, mod.Claim("", ""))
-		for _, rev := range mod.Accept {
-			want = append(want, mod.Claim(rev, ""))
-		}
-	}
-	for _, f := range m.store.Survey(want...) {
-		for _, u := range f.By {
-			survey[f.Want.Ref()] = append(survey[f.Want.Ref()], u.Name)
-		}
-	}
-	next := map[string]Status{}
+	survey, repos := m.survey(m.catalog)
+	next := make(map[string]Status, len(m.catalog))
 	for _, mod := range m.catalog {
 		var s Status
-		rev, _ := find(m.store.Hub, mod)
-		ref := mod.Ref(rev)
-		if rev != "" {
-			s.OnDisk, s.Revision, s.Users = true, rev, survey[ref]
-			_, s.Mine = all.Find(ref)
+		if f, ok := survey[mod.ID]; ok {
+			s.OnDisk, s.Revision, s.Users = true, f.revision, f.By
+			_, s.Mine = all.Find(mod.Ref(f.revision))
 			// VoxtMini's to use: claimed by it, or one of its own models no
 			// other app claims (a borrowed model, or one another app
 			// installed, is VoxtMini's once the user chose to use it).
 			s.Installed = s.Mine || !mod.Borrowed && len(s.Users) == 0
 		} else if !mod.Borrowed {
-			if l, err := hfhub.Status(m.store.Hub, mod.Entry("")); err == nil && l.State == hfhub.Partial {
-				s.Done = l.Bytes
+			// A partial auxiliary download or another app's lock can
+			// precede the main repo. Check these independently.
+			if repos[mod.ID] || len(mod.Aux) > 0 {
+				if l, err := hfhub.Status(m.store.Hub, mod.Entry("")); err == nil && l.State == hfhub.Partial {
+					s.Done = l.Bytes
+				}
 			}
-			if o, ok := fammodels.Activity(m.store.Hub, mod.Repo, m.store.BundleID); ok && o.Op == fammodels.OpDownload {
-				s.Elsewhere = o.BundleID
+			if mayExist(fammodels.LocksDir(m.store.Hub, mod.Repo)) {
+				if o, ok := fammodels.Activity(m.store.Hub, mod.Repo, m.store.BundleID); ok && o.Op == fammodels.OpDownload {
+					s.Elsewhere = o.BundleID
+				}
 			}
 			for _, t := range tombs {
 				if t.Ref() == mod.Ref("") {
@@ -323,9 +311,10 @@ func (m *Manager) Close() {
 func (m *Manager) run(ctx context.Context, client *hfhub.Client, id string, j *job, list []Model) {
 	var err error
 	for _, mod := range list {
+		size := mod.Size()
 		err = client.Download(ctx, mod.Entry(""), func(p hfhub.Progress) {
 			m.mu.Lock()
-			j.current, j.waiting = min(p.Bytes, mod.Size()), p.WaitingFor
+			j.current, j.waiting = min(p.Bytes, size), p.WaitingFor
 			m.mu.Unlock()
 			m.note(false)
 		})
@@ -333,7 +322,7 @@ func (m *Manager) run(ctx context.Context, client *hfhub.Client, id string, j *j
 			break
 		}
 		m.mu.Lock()
-		j.base, j.current, j.waiting = j.base+mod.Size(), 0, ""
+		j.base, j.current, j.waiting = j.base+size, 0, ""
 		m.mu.Unlock()
 	}
 	m.refresh() // before the job ends: never "not downloading" and "not installed" in between

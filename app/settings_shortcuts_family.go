@@ -225,20 +225,17 @@ func (a *app) shortcutPromptDialog() {
 	cf := *a.scPrompt
 	other := familyAppName(cf.Other)
 	link := cf.Other.Links[registry.LinkShortcuts]
-	openSig := ui.NewSignal(true)
-	ui.Effect(func() {
-		if !openSig.Get() && a.scPrompt != nil { // Escape: as Ignore
+	openSig := draftDialogOpen(func() {
+		if a.scPrompt != nil { // Escape: as Ignore
 			a.answerPrompt()
 		}
 	})
-	modal(openSig, func() {
+	a.modal("shortcut-prompt", openSig, func() {
 		ui.Text(i18n.T("Shortcut used by another app")).Style(style.FontWeight(style.Bold))
 		ui.Text(i18n.T("%s is also the %s shortcut in %s. Pressing it will trigger both apps.",
 			a.conflictKeys(cf), familyFunction(cf.Theirs), other)).Style(style.Width(px(t, 380)))
 		ui.Row().Style(style.Gap(px(t, sp2)), style.Justify(style.End)).Children(func() {
-			ghostButton(i18n.T("Ignore")).Key("sc-prompt-ignore").OnClick(func() {
-				a.answerPrompt()
-			})
+			ghostButton(i18n.T("Ignore")).Key("sc-prompt-ignore").OnClick(a.answerPrompt)
 			if link != "" {
 				ui.Button(i18n.T("Open %s settings", other)).Key("sc-prompt-other").OnClick(func() {
 					a.answerPrompt()
@@ -254,7 +251,7 @@ func (a *app) shortcutPromptDialog() {
 	})
 }
 
-// openLink opens a URL with the system (another app's deep link).
+// openLink opens a web page, a deep link or a System Settings pane.
 func (a *app) openLink(u string) {
 	c := ui.Current()
 	if a.win == nil {

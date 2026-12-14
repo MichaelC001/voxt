@@ -54,3 +54,31 @@ func TestExpireAudio(t *testing.T) {
 		t.Errorf("after DeleteAudio %+v", e)
 	}
 }
+
+// A recording whose guarded update is skipped must not be removed, even
+// if other recordings in the same batch are successfully cleared.
+func TestDeleteAudioSkippedRow(t *testing.T) {
+	s := openTest(t, t.TempDir())
+	h := s.History()
+	for _, id := range []string{"first", "kept", "last"} {
+		e := entry(id, store.KindTranscribe, time.Now(), "", "")
+		e.Audio = id + ".wav"
+		if err := h.Put(ctx, e); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(h.AudioPath(e.Audio), []byte("RIFF"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Simulate one update losing its match without relying on goroutine timing.
+	if _, err := s.db.Execute(ctx, `CREATE TEMP TRIGGER skip_audio BEFORE UPDATE OF audio ON history
+		WHEN OLD.id = 'kept' BEGIN SELECT RAISE(IGNORE); END`); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := h.DeleteAudio(ctx); n != 2 || err != nil {
+		t.Fatalf("removed %d: %v", n, err)
+	}
+	if got := audioFiles(t, h.AudioDir()); !slices.Equal(got, []string{"kept.wav"}) {
+		t.Fatalf("files %q", got)
+	}
+}

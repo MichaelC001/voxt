@@ -52,28 +52,10 @@ func (t *transcript) String() string {
 // stream is an open session. The reader goroutine is the only sender on
 // events.
 type stream struct {
-	ctx    context.Context
-	conn   *websocket.Conn
-	model  string
-	rate   int
-	text   transcript
-	events chan asr.Event
-
-	startc     chan error    // the reader's verdict on the setup (buffered)
-	done       chan struct{} // closed by Close
-	readerDone chan struct{}
-	closeOnce  sync.Once
-
-	rechunk    asr.Rechunk // Send's goroutine only
-	sent       atomic.Int64
-	finishing  atomic.Bool  // Finish was called
-	ended      atomic.Bool  // audioStreamEnd went out
-	drained    atomic.Bool  // the drain ended the wait: final with the text so far
-	finishedAt atomic.Int64 // unix nanoseconds of Finish
-
-	timerMu sync.Mutex
-	quiet   *time.Timer // drainQuiet after the last message
-	limit   *time.Timer // asr.FinalTimeout after Finish
+	*asr.WSStream
+	text    transcript
+	ended   atomic.Bool // audioStreamEnd went out
+	drained atomic.Bool // the drain ended the wait: final with the text so far
 }
 
 func open(ctx context.Context, c *Client, req asr.StreamRequest) (*stream, error) {
@@ -81,60 +63,27 @@ func open(ctx context.Context, c *Client, req asr.StreamRequest) (*stream, error
 	if err != nil {
 		return nil, redact(err, c.key)
 	}
-	s := &stream{
-		ctx: ctx, conn: conn, model: c.model, rate: req.SampleRate,
-		events:     make(chan asr.Event, 32),
-		startc:     make(chan error, 1),
-		done:       make(chan struct{}),
-		readerDone: make(chan struct{}),
+	s := &stream{WSStream: asr.NewWSStream(ctx, conn, ID, c.model, req.SampleRate, req.SampleRate*2/10)} // 100 ms
+	audio := func(frame []byte) (websocket.MessageType, []byte) {
+		return websocket.MessageText, audioMessage(frame, s.Rate)
 	}
-	s.rechunk.Size = req.SampleRate * 2 / 10 // 100 ms
-	go s.read()
-	if err := conn.Write(ctx, websocket.MessageText, setupMessage(c.model, req)); err != nil {
-		e := asr.WSError(ctx, ID, err)
-		s.Close()
-		return nil, e
+	if err := s.Start(s.read, audio, "the service did not complete the setup in time", setupMessage(c.model, req)); err != nil {
+		return nil, err
 	}
-	timer := time.NewTimer(asr.ConnectTimeout)
-	defer timer.Stop()
-	select {
-	case err := <-s.startc:
-		if err != nil {
-			s.Close()
-			return nil, err
-		}
-		return s, nil
-	case <-timer.C:
-		s.Close()
-		return nil, &asr.Error{Kind: asr.KindNetwork, Provider: ID, Detail: "the service did not complete the setup in time", Retryable: true}
-	case <-ctx.Done():
-		s.Close()
-		return nil, asr.NetError(ctx, ID, ctx.Err())
-	}
+	return s, nil
 }
 
 // read reads the service's messages until the end: it answers the setup
-// on startc, then sends partials and the one final or error on events.
+// with Ready or Fail, then sends partials and the one final or error on events.
 func (s *stream) read() {
-	defer close(s.readerDone)
-	defer close(s.events)
-	started := false
-	fail := func(e error) {
-		if !started {
-			s.startc <- e
-			return
-		}
-		s.emit(asr.Event{Kind: asr.EventError, Err: e})
-	}
-	last := ""
 	for {
-		typ, data, err := s.conn.Read(s.ctx)
+		typ, data, err := s.Conn.Read(s.Ctx)
 		if err != nil {
-			if started && s.ctx.Err() == nil && (s.drained.Load() || s.ended.Load() && s.normalEnd(err)) {
-				s.final()
+			if s.Started && s.Ctx.Err() == nil && (s.drained.Load() || s.ended.Load() && s.normalEnd(err)) {
+				s.Final(s.text.String(), "")
 				return
 			}
-			fail(readError(s.ctx, err))
+			s.Fail(readError(s.Ctx, err))
 			return
 		}
 		if typ != websocket.MessageText {
@@ -145,16 +94,15 @@ func (s *stream) read() {
 			continue
 		}
 		if m.err != nil {
-			fail(m.err)
-			go s.conn.Close(websocket.StatusNormalClosure, "")
+			s.Fail(m.err)
+			go s.Conn.Close(websocket.StatusNormalClosure, "")
 			return
 		}
-		if m.setupComplete && !started {
-			started = true
-			s.startc <- nil
+		if m.setupComplete && !s.Started {
+			s.Ready()
 			continue
 		}
-		if !started {
+		if !s.Started {
 			continue
 		}
 		if m.final != "" {
@@ -162,20 +110,17 @@ func (s *stream) read() {
 		} else if m.interim != "" {
 			s.text.setInterim(m.interim)
 		}
-		if t := s.text.String(); t != last {
-			last = t
-			if !s.emit(asr.Event{Kind: asr.EventPartial, Text: t}) {
-				return
-			}
+		if !s.Partial(s.text.String()) {
+			return
 		}
 		// A turn ends on every pause: only a terminal event after our
 		// own audioStreamEnd ends the session.
 		if s.ended.Load() {
 			if m.turnComplete || m.goAway {
-				s.final()
+				s.Final(s.text.String(), "")
 				return
 			}
-			s.resetQuiet()
+			s.ArmQuiet(drainQuiet, s.drain)
 		}
 	}
 }
@@ -191,37 +136,6 @@ func (s *stream) normalEnd(err error) bool {
 	return st == websocket.StatusNormalClosure || st == websocket.StatusGoingAway
 }
 
-// final sends the final event with the text so far and closes.
-func (s *stream) final() {
-	s.stopTimers()
-	text := s.text.String()
-	r := asr.Result{
-		Text:     text,
-		Duration: time.Duration(s.sent.Load()/2) * time.Second / time.Duration(s.rate),
-		Model:    s.model,
-	}
-	if at := s.finishedAt.Load(); at != 0 {
-		r.Latency = time.Since(time.Unix(0, at))
-	}
-	s.emit(asr.Event{Kind: asr.EventFinal, Text: text, Result: r})
-	go s.conn.Close(websocket.StatusNormalClosure, "")
-}
-
-// emit sends ev unless the stream was closed; it reports whether it did.
-func (s *stream) emit(ev asr.Event) bool {
-	select {
-	case <-s.done:
-		return false
-	default:
-	}
-	select {
-	case s.events <- ev:
-		return true
-	case <-s.done:
-		return false
-	}
-}
-
 // readError classifies a read error; a close frame's reason corrects the
 // kind (Google closes with 1007/1008 and the reason for a bad key or an
 // unknown model).
@@ -235,54 +149,19 @@ func readError(ctx context.Context, err error) *asr.Error {
 	return e
 }
 
-// Send frames pcm in 100 ms frames and sends the full ones.
-func (s *stream) Send(pcm []byte) error {
-	if s.finishing.Load() {
-		return asr.Errorf(ID, asr.KindProtocol, "send after finish")
-	}
-	if err := s.closed(); err != nil {
-		return err
-	}
-	for _, f := range s.rechunk.Add(pcm) {
-		if err := s.write(f); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func (s *stream) write(frame []byte) error {
-	if err := s.conn.Write(s.ctx, websocket.MessageText, audioMessage(frame, s.rate)); err != nil {
-		return asr.WSError(s.ctx, ID, err)
-	}
-	s.sent.Add(int64(len(frame)))
-	return nil
-}
-
 // Finish sends what is left of the audio and audioStreamEnd, then waits
 // for a terminal event, the socket's end, drainQuiet of silence or at
 // most asr.FinalTimeout: the final text is the text so far then.
 func (s *stream) Finish() error {
-	if !s.finishing.CompareAndSwap(false, true) {
-		return nil
-	}
-	if err := s.closed(); err != nil {
+	if ok, err := s.BeginFinish(); !ok {
 		return err
 	}
-	if rest := s.rechunk.Rest(); len(rest) > 0 {
-		if err := s.write(rest); err != nil {
-			return err
-		}
-	}
-	s.finishedAt.Store(time.Now().UnixNano())
-	if err := s.conn.Write(s.ctx, websocket.MessageText, endMessage()); err != nil {
-		return asr.WSError(s.ctx, ID, err)
+	if err := s.WriteText(endMessage()); err != nil {
+		return err
 	}
 	s.ended.Store(true)
-	s.timerMu.Lock()
-	s.quiet = time.AfterFunc(drainQuiet, s.drain)
-	s.limit = time.AfterFunc(asr.FinalTimeout, s.drain)
-	s.timerMu.Unlock()
+	s.ArmQuiet(drainQuiet, s.drain)
+	s.SetLimit(asr.FinalTimeout, s.drain)
 	return nil
 }
 
@@ -290,51 +169,11 @@ func (s *stream) Finish() error {
 // final text.
 func (s *stream) drain() {
 	s.drained.Store(true)
-	s.conn.CloseNow()
-}
-
-func (s *stream) resetQuiet() {
-	s.timerMu.Lock()
-	if s.quiet != nil {
-		s.quiet.Reset(drainQuiet)
-	}
-	s.timerMu.Unlock()
-}
-
-func (s *stream) stopTimers() {
-	s.timerMu.Lock()
-	for _, t := range []*time.Timer{s.quiet, s.limit} {
-		if t != nil {
-			t.Stop()
-		}
-	}
-	s.timerMu.Unlock()
-}
-
-func (s *stream) closed() error {
-	select {
-	case <-s.done:
-		return asr.Errorf(ID, asr.KindCancelled, "the stream is closed")
-	default:
-		return nil
-	}
+	s.Conn.CloseNow()
 }
 
 // Salvage is the text so far.
 func (s *stream) Salvage() string { return s.text.String() }
-
-// Close abandons the stream: no final event, the connection closed, and
-// Events closed when it returns.
-func (s *stream) Close() {
-	s.closeOnce.Do(func() {
-		close(s.done)
-		s.stopTimers()
-		s.conn.CloseNow()
-	})
-	<-s.readerDone
-}
-
-func (s *stream) Events() <-chan asr.Event { return s.events }
 
 var _ asr.Salvager = (*stream)(nil)
 

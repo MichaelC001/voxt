@@ -16,8 +16,9 @@ github.com/hehehai/VoxtMini
 │   ├── store/            persistence contract: Documents, History, Dictionary
 │   │   └── sqlitestore/  SQLite (MyGo plugin): migrations, backup, FTS5 trigram, maintenance
 │   ├── helper/           supervisor of voxtmini-helper: handshake, restarts, stderr to the log, call traces
-│   │   ├── proto/        the helper protocol's wire types (leaf); fixtures in helper/Fixtures/
+│   │   ├── proto/        the helper protocol's wire types (over envelope); fixtures in helper/Fixtures/
 │   │   └── helpertest/   a fake helper for tests (the test binary re-runs itself); cmd/fakehelper
+│   ├── envelope/         shared JSON message shape and codec; the two protocols keep their own errors (leaf)
 │   ├── procio/           the stdio children's plumbing (helper, llmrt): protocol lines, stderr log, last lines
 │   ├── i18n/             T / N / X keyed by English source; locales/*.json; dates              (leaf)
 │   ├── icons/            Solar icons (names.txt → solar_gen.go)
@@ -99,7 +100,7 @@ github.com/hehehai/VoxtMini
 │   │   │                 goroutine), Open (local.Chat: llm.Client over it, warmed up), the curated
 │   │   │                 models' generation settings (models.go), Hy-MT2's own prompt (hymt.go),
 │   │   │                 the VOXTMINI_DEV_LLM hook (dev.go)
-│   │   ├── wire/         llm protocol 1's wire types (leaf); fixtures in llm/Fixtures/
+│   │   ├── wire/         llm protocol 1's wire types (over envelope); fixtures in llm/Fixtures/
 │   │   └── llmrttest/    a fake voxtmini-llm for tests (the test binary re-runs itself)
 │   ├── session/          the one owner of a voice session: the state machine (reading →
 │   │                     recording → recognizing → composing → delivering → done/cancelled/
@@ -260,7 +261,7 @@ Rewrite:   textio.selection while recording; the instruction (+ the selection) �
    Translate: compose.Untranslated? ─▶ once more with the Strict layer
    fails ─▶ failed, in the card with Try again (retryAnswer: StartRequest.Text)
    history entry (+ audio/<id>.wav) ─▶ the end snapshot
-snapshots ─▶ a.post ─▶ sessionChanged ─▶ (events.go, in order) the setup guide, the start and stop sounds;
+snapshots ─▶ a.dispatch ─▶ sessionChanged ─▶ (events.go, in order) the setup guide, the start and stop sounds;
                                          hotkey.configure {active}; the menu bar (its menu and recording icon), the overlay;
                                          at the end: Home, the card or a notice (then the memory notice), then onHistory (Home, the menu bar, History)
 ```
@@ -270,7 +271,7 @@ While a session is live (or the answer card shows) the bindings go to the helper
 ## 3. Threading and state rules
 
 1. **The build pass does no I/O.** A view reads only `app` fields, snapshots and memory-only getters (`settings.Service.Get`, `i18n.T`). Store, model runtime and helper calls happen in handlers that start a goroutine (`a.async`, `helperCall`).
-2. **`app` is main-thread only.** Goroutines reach it through `a.post(fn)` (`Window.Update`). In tests `post` runs fn at once, or queues it (`postQueue`) in tests that run real goroutines (the supervisor against the fake helper process).
+2. **`app` is main-thread only.** Goroutines reach it through `a.post(fn)` (`Window.Update`). `a.dispatch(fn)` uses the same queue for work that controls its own redraw. Session updates still reach observers in order; only Try shows streaming text and levels in the main window. Overlay measurement, reveal and settling need no main-window rebuild. In tests `post` runs fn at once, or queues it (`postQueue`) in tests that run real goroutines (the supervisor against the fake helper process).
 3. **Bus subscriptions are set up once, in wiring code** (`openShell`, `connectHelper`), never in a build pass. Handlers must not block. Publishers publish after their change is durable, never while holding a lock.
 4. **Domain packages are goroutine-safe**, take a `context.Context` when they may block, return copies, and wrap `core.Err*` sentinels.
 5. **MyGo lifetime rules hold** (`.agents/skills/mygo-maintenance`): keys before stateful widgets; never store elements; dialogs on goroutines; persistent callbacks capture `c.Services()`, not the `Context`.
@@ -290,7 +291,7 @@ While a session is live (or the answer card shows) the bindings go to the helper
 | `a.mute` (`*outmute.Controller`), `a.muting`, `a.recordingAudio(was, s)` (the cues and the mute around a recording; `startCueWait(sound)`), `a.muteHelperChanged`, `a.muteNotified`, `a.muteSettingChanged`, `a.pillSession()` (the pill's text line with the output's note), `a.closeMute()` | mute_link.go | events.go (onSession), helperlink.go, settings_audio.go, overlay_face.go, overlay_size.go, app.go (quit) |
 | `faceStyle(e, o, mode, h)`, `overlayPill(c, s, mode, look)`, `noticeFace(c, n, o, h, fit, live)`, `cardFace{…}.view(c)` (`live` nil: draws only), `a.overlayRestyle()` | overlay_face.go, overlay_card_view.go, overlay.go | the overlay, the preview of Settings → Overlay style (settings_overlay_preview.go), `settingsChanged` |
 | `uitext.TriggerText(trigger)` (its name; the setup guide's `uitext.TriggerHowText` says how to use it), `featurePath(feature)` | internal/uitext (keys.go), settings_shortcuts.go | Settings → Shortcuts |
-| `a.trayItems()`, `a.loadTrayRecent()` (the last three results), `a.trayMicItem` / `a.chooseDevice(d)` (the Microphone submenu: the one chosen goes first in Settings → Audio's list, tray_mic.go), `trayicon.Icon(recording)` (Voxt's microphone, `internal/trayicon`), `a.copyText` (tests) | tray.go, tray_mic.go | `historyChanged`, the menu bar |
+| `a.trayItems()`, `a.loadHome()` (shared first page for the last three tray results and Home), `a.trayMicItem` / `a.chooseDevice(d)` (the Microphone submenu: the one chosen goes first in Settings → Audio's list, tray_mic.go), `trayicon.Icon(recording)` (Voxt's microphone, `internal/trayicon`), `a.copyText` (tests) | tray.go, tray_mic.go | `historyChanged`, the menu bar |
 | `a.helperStatus()`, `helperCall[T](a, method, params, timeout, then)`, `a.helperNotified(m)`, `a.restartHelper()`, `a.hotkeys` (hotkey.state), `a.front` (app.activated) | helperlink.go | the helper's card (shell_notices.go), Home, permissions, Diagnostics, sessions |
 | `a.mgr` (`*session.Manager`), `a.sess` (the newest snapshot), `a.startSession(req)`, `a.startTranscribe(target, hold, try)`, `a.sessionBlocker(kind)`, `a.stopSession()`, `a.cancelSession()`, `a.toggleTranscribe()`, `a.pasteLast(target)`, `a.answer` + `openAnswer` / `insertAnswer` / `copyAnswer` / `closeAnswer` / `retryAnswer(lang)` / `followUpAnswer(hold)`, `a.showNotice`, `sessionProblemText(p)`, `a.syncHotkeys()`; the short-of-memory notice (`a.onPace`, llmrt's `Config.OnPace`, → `a.chatPaced` → `a.memoryNoticeAfter`; `llmrt.ShortOfMemory` decides) | session_link.go (the snapshots, notices), memory_notice.go, session_control.go (start, stop, paste the last), session_answer.go (the card's actions), session_hotkeys.go | the overlay, the feature pages' Try areas, the menu bar, helperlink.go |
 | `a.overlaySync()`, `a.ov` (mode, size, visible), `a.later(d, fn)` (timers; `laterHook` in tests), `overlayView`, `waveform` / `layout.WaveBars`, `overlayLoader`, `uitext.WorkingText(s)`, `kindIcon`, `uitext.KindTitle`, `cardNow`, `uitext.TargetLanguageLabel`, `noticeActionLabel` | overlay.go (state, sync), overlay_size.go, overlay_face.go, overlay_wave.go, overlay_card.go; the texts in internal/uitext (session.go) and session_text.go | session_link.go; the feature pages and History reuse the texts |

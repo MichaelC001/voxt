@@ -227,8 +227,8 @@ func TestThinkingDeadlines(t *testing.T) {
 		paced := &pacedLLM{scripts: []script{{text: "我们下周三开会。", first: 1800 * ms, pause: 10 * ms}}}
 		h := newHarness(t, &fakeFile{text: "我们下周三开会"}, &llm.Client{Backend: paced}, func(cfg *Config, _ *settings.Settings) {
 			resolve := cfg.Resolve
-			cfg.Resolve = func(ctx context.Context, kind Kind, s settings.Settings) (Services, error) {
-				svc, err := resolve(ctx, kind, s)
+			cfg.Resolve = func(ctx context.Context, needs ModelNeeds, s settings.Settings) (Services, error) {
+				svc, err := resolve(ctx, needs, s)
 				svc.LLMInfo.Thinks = true
 				return svc, err
 			}

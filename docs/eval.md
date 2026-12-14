@@ -2,6 +2,96 @@
 
 VoxtMini ships a few curated models with parameters we tune, so their quality is measured, not assumed. This page has the eval set, how to run it, the numbers from mac-air, and the decisions they led to. The models and their settings are in [llm-models.md](llm-models.md) and `internal/omni/models.go`; how VoxtMini differs from Voxt is in [behavior.md](behavior.md).
 
+## Headless local preview latency
+
+On an Apple silicon Mac with the Omni runtime and a downloaded Qwen3-ASR 0.6B
+snapshot, run from the repository root:
+
+```sh
+VOXTMINI_OMNI_RUNTIME="$HOME/voxtmini-runtime/omni" \
+VOXTMINI_EVAL_ASR_FAST_DIR="/absolute/path/to/the/model/snapshot" \
+CGO_ENABLED=0 go test -count=1 -timeout 4m -v -run '^TestLocalPreviewLatency$' ./internal/session
+```
+
+This feeds the synthetic `zh-plain-1.wav` to Transcribe in 100 ms frames,
+once on a new server and twice on the same server. The OS file and Metal
+caches may already be warm. For a 21 s run, add `VOXTMINI_EVAL_LATENCY_21S=1`:
+it joins `zh-plain-1`, `zh-filler-4` and `zh-filler-5` in that order and pads
+the last 267 ms with silence. Set `VOXTMINI_EVAL_WHISPER_DIR` instead of or
+alongside `VOXTMINI_EVAL_ASR_FAST_DIR` to run Whisper large-v3-turbo on the
+same input. It needs `bin/whisper_server` and one model folder containing both
+the supported FP16 MLX checkpoint and the OpenAI tokenizer files. A 4-bit
+Whisper snapshot is not compatible with the pinned Whisper server.
+
+To exercise Stop during or just after a Qwen preview, vary the trailing
+silence with `VOXTMINI_EVAL_TAIL_MS=150` (whole milliseconds, 1–1000).
+This adds exactly that much silence after the full clip (after padding to
+21 s in long mode), without cutting speech. Leave it unset for the original input.
+The last frame can be short: `audio` stays exact, but the scheduled Stop
+rounds the total duration up to a 100 ms tick.
+
+- From session start: `first-audio` (the synthetic first tick), `resolve`
+  (the test resolver starts warming the model), `ready` (the runtime's model
+  loaded notification, or `warm` if already loaded), `open` (realtime session
+  accepted), `first-preview` (nonempty text while recording), `stop` (the
+  session observes end of input). Whisper is file-only: no Open or preview.
+- `after-end` is Stop to the session's final result. `audio` and `sent` are
+  PCM durations before and after session processing. `edits` compares the
+  recognized text with the synthetic reference (see Scores below). A salvaged
+  preview, missing live preview on Qwen, incomplete recording or error rate
+  over 25% fails the probe.
+
+To sample the warm ASR server after the last replay, add
+`VOXTMINI_EVAL_IDLE_SECONDS=10`. Set a positive whole number of seconds
+below the runtime idle timeout and allow enough time in the Go test timeout.
+The probe checks that the same server is present at both ends and sends no
+requests during the window. `cpu_delta` is cumulative CPU time consumed over
+`elapsed` (macOS `ps`, 10 ms resolution); a zero delta is not proof of zero
+CPU use. `rss_bytes` includes file-backed pages, while `footprint_bytes`
+includes Metal buffers. These overlap: do not add them. Neither measurement
+includes the UI, helper, VAD server or language model.
+
+Like [Voxt's replay harness](https://github.com/sgl-project/sglang-omni/pull/4671),
+this pairs a wait after Stop with a check of the text. It does **not** measure
+insertion at the cursor. It uses the session's Try mode with default settings,
+Chinese as the main language, energy VAD and no cleanup. No microphone, UI,
+shortcut, clipboard, history or personal input is involved.
+
+`go test -run '^$' -bench '^BenchmarkLiveAudio$' -benchmem ./internal/omni`
+measures just the client audio and preview encoding path. It assumes the
+writer keeps up and pieces complete successfully. `PCM-cap` is retained
+buffer capacity before Finish, not peak process memory or the session's
+separate copy of the recording.
+
+## Long-recording memory and native preview checks
+
+For peak RSS, use a fresh process per duration. On macOS run:
+
+```sh
+scratch=$(mktemp -d)
+CGO_ENABLED=0 GOMAXPROCS=2 go test -p 2 -c -o "$scratch/session.test" ./internal/session
+for bench in '^BenchmarkLongRecording$' '^BenchmarkExtendedRecording$/30min$' '^BenchmarkExtendedRecording$/60min$'; do
+  GOMAXPROCS=2 /usr/bin/time -l "$scratch/session.test" -test.run '^$' -test.bench "$bench" -test.benchtime=1x -test.benchmem
+done
+rm "$scratch/session.test" && rmdir "$scratch"
+```
+
+The test feeds synthetic frames faster than real time, with DSP and a
+mock streaming recognizer, and verifies the saved WAV size. It does not
+raise the product's recording limit. Compare `maximum resident set size`
+(bytes on macOS; on Linux use `/usr/bin/time -f '%M'` for KiB), not total
+allocations. Disk use grows with duration: 16 kHz mono PCM16 is 32,000 B/s.
+An unlinked file is temporary storage, not an assurance of secure erasure.
+File-only ASR, Retry, model processes, and an I/O backlog are separate costs.
+
+For the native encoder, follow [the window cache check](../sglang_omni_mlx/native/LOCAL_CHANGES.md#qwen3-asr-realtime-encoder-reuse).
+Measure replay separately: encoding a hit is not a measurement of the
+whole preview or Stop latency. For a continuous Qwen3 recording of at least 8 seconds, the HTTP Final
+can reuse a matching complete encoder batch, never the live transcript.
+Measure `after-end` with the 21-second option and a shorter negative control.
+Compare both socket and server versions together; an old peer takes the
+normal full-decode path.
+
 ## The eval set
 
 `testdata/eval/`: 29 short clips (169 s, 5.3 MB of 16 kHz mono WAV) and two long ones joined from them.

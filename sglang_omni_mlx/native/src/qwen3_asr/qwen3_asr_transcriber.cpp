@@ -191,13 +191,25 @@ std::optional<std::string> NormalizeLanguage(const std::string &language) {
   return stripped;
 }
 
+// Overlap CPU tokenizer setup with weight loading on the MLX worker.
+// If model_ throws, the future waits for any running task on destruction.
 Qwen3ASRTranscriber::Qwen3ASRTranscriber(
     const std::filesystem::path &model_directory)
-    : model_(model_directory), tokenizer_(model_directory),
-      audio_pad_id_(tokenizer_.AddedTokenId(kAudioPad)),
-      end_of_text_id_(tokenizer_.AddedTokenId("<|endoftext|>")),
-      im_end_id_(tokenizer_.AddedTokenId("<|im_end|>")),
-      asr_text_ids_(tokenizer_.Encode(kAsrTextMarker)) {}
+    : Qwen3ASRTranscriber(
+          model_directory,
+          std::async(std::launch::async | std::launch::deferred,
+                     [model_directory] {
+                       return std::make_unique<Tokenizer>(model_directory);
+                     })) {}
+
+Qwen3ASRTranscriber::Qwen3ASRTranscriber(
+    const std::filesystem::path &model_directory,
+    std::future<std::unique_ptr<Tokenizer>> tokenizer)
+    : model_(model_directory), tokenizer_(tokenizer.get()),
+      audio_pad_id_(tokenizer_->AddedTokenId(kAudioPad)),
+      end_of_text_id_(tokenizer_->AddedTokenId("<|endoftext|>")),
+      im_end_id_(tokenizer_->AddedTokenId("<|im_end|>")),
+      asr_text_ids_(tokenizer_->Encode(kAsrTextMarker)) {}
 
 std::vector<int>
 Qwen3ASRTranscriber::PromptIds(int audio_token_count,
@@ -214,7 +226,7 @@ Qwen3ASRTranscriber::PromptIds(int audio_token_count,
     prompt += "language " + *language + kAsrTextMarker;
   } else {
   }
-  std::vector<int> ids = tokenizer_.Encode(prompt);
+  std::vector<int> ids = tokenizer_->Encode(prompt);
   ids.insert(ids.end(), options.prefix_token_ids.begin(),
              options.prefix_token_ids.end());
   return ids;
@@ -223,7 +235,7 @@ Qwen3ASRTranscriber::PromptIds(int audio_token_count,
 std::pair<std::vector<int>, std::string>
 Qwen3ASRTranscriber::RetainedPrefix(const std::string &text,
                                     int rollback_token_count) const {
-  const std::vector<int> token_ids = tokenizer_.Encode(text);
+  const std::vector<int> token_ids = tokenizer_->Encode(text);
   const size_t keep =
       token_ids.size() > static_cast<size_t>(rollback_token_count)
           ? token_ids.size() - rollback_token_count
@@ -231,7 +243,7 @@ Qwen3ASRTranscriber::RetainedPrefix(const std::string &text,
   std::vector<int> retained(token_ids.begin(), token_ids.begin() + keep);
   static const std::string replacement = "\xEF\xBF\xBD";
   while (!retained.empty()) {
-    const std::string decoded = tokenizer_.Decode(retained, false);
+    const std::string decoded = tokenizer_->Decode(retained, false);
     if (decoded.size() >= replacement.size() &&
         decoded.compare(decoded.size() - replacement.size(), replacement.size(),
                         replacement) == 0) {
@@ -254,7 +266,11 @@ Qwen3ASRTranscriber::Transcribe(const std::vector<float> &samples,
   const mx::array mel = LogMel(samples, options.layout);
   const int audio_token_count = TokenCount(mel.shape(-1), options.layout);
   const std::vector<int> prompt_ids = PromptIds(audio_token_count, options);
-  const mx::array audio_features = model_.EncodeAudio(mel, options.layout);
+  // Keep the previous completed batch if a refresh is cancelled at Stop.
+  // Copy only MLX array handles. Publish no unfinished graph on failure.
+  AudioWindowCache windows = options.windows ? *options.windows : std::nullopt;
+  const mx::array audio_features = model_.EncodeAudio(
+      mel, options.layout, options.windows ? &windows : nullptr);
   const mx::array input_ids(
       prompt_ids.data(), {1, static_cast<int>(prompt_ids.size())}, mx::int32);
   mx::array embeddings = model_.EmbedTokens(input_ids);
@@ -313,6 +329,9 @@ Qwen3ASRTranscriber::Transcribe(const std::vector<float> &samples,
     }
   }
   auto [text, language] = SplitOutput(output_ids, options);
+  if (options.windows) {
+    windows.swap(*options.windows);
+  }
   const bool ended_on_stop = !output_ids.empty() && is_stop(output_ids.back());
   return {options.prefix_text + text,
           language,
@@ -328,7 +347,7 @@ Qwen3ASRTranscriber::SplitOutput(const std::vector<int> &output_ids,
       FindSubsequence(output_ids, asr_text_ids_);
   std::optional<std::string> detected;
   if (!options.language.has_value() && marker.has_value()) {
-    const std::string prefix = Strip(tokenizer_.Decode(
+    const std::string prefix = Strip(tokenizer_->Decode(
         std::vector<int>(output_ids.begin(), output_ids.begin() + *marker),
         true));
     const size_t separator = prefix.find(' ');
@@ -350,7 +369,7 @@ Qwen3ASRTranscriber::SplitOutput(const std::vector<int> &output_ids,
                                                 asr_text_ids_.size(),
                                             output_ids.end())
                          : output_ids;
-  const std::string text = tokenizer_.Decode(transcript_ids, true);
+  const std::string text = tokenizer_->Decode(transcript_ids, true);
   std::optional<std::string> language =
       NormalizeLanguage(options.language.value_or(""));
   if (!language.has_value() && detected.has_value()) {

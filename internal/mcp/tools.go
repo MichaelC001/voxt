@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/google/jsonschema-go/jsonschema"
@@ -52,6 +53,7 @@ type tool struct {
 	destructive bool
 	openWorld   bool
 	schema      *jsonschema.Schema
+	wire        json.RawMessage
 	run         func(c *call, args json.RawMessage) (any, error)
 }
 
@@ -64,7 +66,7 @@ func def[In any](name, desc string, sc Scope, run func(*call, In) (any, error)) 
 		name:      name,
 		desc:      desc,
 		scope:     sc,
-		readOnly:  sc == ScopeRead,
+		readOnly:  sc == ScopeRead || sc == ScopeModels,
 		openWorld: sc == ScopeModels,
 		schema:    schema,
 		run: func(c *call, raw json.RawMessage) (any, error) {
@@ -79,9 +81,15 @@ func def[In any](name, desc string, sc Scope, run func(*call, In) (any, error)) 
 	}
 }
 
-func toolset() []tool {
-	return slices.Concat(readTools(), manageTools(), modelTools(), triggerTools())
-}
+// Immutable across connections. Leave the schemas unbuilt until MCP is used.
+var toolset = sync.OnceValue(func() []tool {
+	tools := slices.Concat(readTools(), manageTools(), modelTools(), triggerTools())
+	slices.SortFunc(tools, func(x, y tool) int { return cmp.Compare(x.name, y.name) })
+	for i, t := range tools {
+		tools[i].wire, _ = json.Marshal(sdkTool(t))
+	}
+	return tools
+})
 
 type toolError struct {
 	Code       string `json:"error"`
@@ -165,14 +173,14 @@ func (s *Server) Rescope() {
 
 func (s *Server) rescope(c *conn, p Policy) {
 	c.mu.Lock()
+	defer c.mu.Unlock()
 	srv, listed := c.session, c.listed
-	c.mu.Unlock()
 	if srv == nil {
 		return
 	}
 	var gone []string
 	for _, t := range toolset() {
-		on := t.scope.allowed(p) || (c.who().Self && t.scope == ScopeRead)
+		on := t.scope.allowed(p) || (c.client.Self && t.scope == ScopeRead)
 		switch {
 		case on && !listed[t.name]:
 			srv.AddTool(sdkTool(t), s.handler(c, t))
@@ -205,14 +213,16 @@ func sdkTool(t tool) *sdk.Tool {
 // while VoxtMini is closed so passive probes (initialize, server/discover,
 // tools/list) match the live server without launching VoxtMini.
 func BridgeState(version string, p Policy, trigger bool) ctlbridge.State {
-	tools := make([]*sdk.Tool, 0, len(toolset()))
-	for _, t := range toolset() {
-		if t.scope.allowed(p) {
-			tools = append(tools, sdkTool(t))
+	raw := json.RawMessage("[]")
+	if p.Enabled {
+		tools := make([]json.RawMessage, 0, len(toolset()))
+		for _, t := range toolset() {
+			if t.scope.allowed(p) {
+				tools = append(tools, t.wire)
+			}
 		}
+		raw, _ = json.Marshal(tools)
 	}
-	slices.SortFunc(tools, func(x, y *sdk.Tool) int { return cmp.Compare(x.Name, y.Name) })
-	raw, _ := json.Marshal(tools)
 	return ctlbridge.State{
 		MCP:          p.Enabled,
 		Trigger:      trigger,
@@ -296,7 +306,12 @@ func (s *Server) run(c *call, t tool) (any, error) {
 	if err := s.gate.connect(c); err != nil {
 		return nil, err
 	}
+	// A successful call reports one item unless the tool returns a list.
+	c.count = 1
 	out, err := t.run(c, c.req.Params.Arguments)
+	if err != nil {
+		c.count = 0
+	}
 	return out, mapHostErr(err)
 }
 

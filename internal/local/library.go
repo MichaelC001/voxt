@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"strings"
 
 	"github.com/hehehai/VoxtMini/internal/asr"
 	"github.com/hehehai/VoxtMini/internal/models"
@@ -58,8 +59,8 @@ func NewLibrary(m *models.Manager, open Openers, name func(id string) string) *L
 func (l *Library) Installed(kind Kind) []Model {
 	var out []Model
 	for _, m := range models.Catalog() {
-		if string(m.Kind) == string(kind) && l.models.Installed(m.ID) {
-			out = append(out, Model{Kind: kind, ID: m.ID, Name: l.name(m.ID), Features: m.Features})
+		if Kind(m.Kind) == kind && l.models.Installed(m.ID) {
+			out = append(out, l.model(m))
 		}
 	}
 	return out
@@ -79,52 +80,58 @@ func (l *Library) Delete(ctx context.Context, id string, scope fammodels.Scope) 
 // openers' wiring (the speech runtime's VAD: models.VADSilero).
 func (l *Library) Dir(id string) string { return l.models.Dir(id) }
 
+func (l *Library) model(m models.Model) Model {
+	return Model{Kind: Kind(m.Kind), ID: m.ID, Name: l.name(m.ID), Features: m.Features}
+}
+
 func (l *Library) ASR(ctx context.Context, id string) (asr.Provider, Model, error) {
-	m, ok := Choose(l.Installed(ASR), id)
-	if !ok {
-		return nil, Model{}, NotInstalledError(ASR, id)
-	}
-	if l.open.ASR == nil {
-		return nil, Model{}, fmt.Errorf("%w: speech recognition (%s)", ErrNoRuntime, m.ID)
-	}
-	l.claim(ctx, m.ID)
-	dir, err := l.models.RunDir(m.ID)
-	if err != nil {
-		return nil, Model{}, err
-	}
-	p, err := l.open.ASR(ctx, m.ID, dir)
-	if err != nil {
-		return nil, Model{}, err
-	}
-	return p, m, nil
+	return open(ctx, l, ASR, id, "speech recognition", l.open.ASR)
 }
 
 func (l *Library) LLM(ctx context.Context, id string) (Chat, Model, error) {
-	m, ok := Choose(l.Installed(LLM), id)
-	if !ok {
-		return nil, Model{}, NotInstalledError(LLM, id)
-	}
-	if l.open.LLM == nil {
-		return nil, Model{}, fmt.Errorf("%w: language model (%s)", ErrNoRuntime, m.ID)
-	}
-	l.claim(ctx, m.ID)
-	c, err := l.open.LLM(ctx, m.ID, l.models.Dir(m.ID))
-	if err != nil {
-		return nil, Model{}, err
-	}
-	return c, m, nil
+	return open(ctx, l, LLM, id, "language model", l.open.LLM)
 }
 
-// claim makes sure VoxtMini claims model id (and the VAD a speech model
-// uses) before it opens; a failure is only logged: the session goes on.
-func (l *Library) claim(ctx context.Context, id string) {
-	ids := []string{id}
-	if m, ok := models.Lookup(id); ok {
-		ids = append(ids, m.Needs...)
+// Recheck just the chosen model, falling back in catalogue order if it
+// has since disappeared. Avoid rebuilding the list for each open.
+func (l *Library) resolve(kind Kind, id string) (models.Model, bool) {
+	m, ok := models.Lookup(strings.TrimSpace(id))
+	if ok && Kind(m.Kind) == kind && l.models.Installed(m.ID) {
+		return m, true
 	}
-	for _, x := range ids {
+	for _, m := range models.Catalog() {
+		if Kind(m.Kind) == kind && l.models.Installed(m.ID) {
+			return m, true
+		}
+	}
+	return models.Model{}, false
+}
+
+func open[T any](ctx context.Context, l *Library, kind Kind, id, runtime string,
+	run func(context.Context, string, string) (T, error),
+) (T, Model, error) {
+	var zero T
+	m, ok := l.resolve(kind, id)
+	if !ok {
+		return zero, Model{}, NotInstalledError(kind, id)
+	}
+	if run == nil {
+		return zero, Model{}, fmt.Errorf("%w: %s (%s)", ErrNoRuntime, runtime, m.ID)
+	}
+	// Claim the model and its dependencies before opening. A failed claim
+	// is logged but does not stop the session.
+	for _, x := range append([]string{m.ID}, m.Needs...) {
 		if err := l.models.EnsureClaimed(ctx, x); err != nil {
 			log.Printf("local: claim %s: %v", x, err)
 		}
 	}
+	dir, err := l.models.RunDir(m.ID)
+	if err != nil {
+		return zero, Model{}, err
+	}
+	client, err := run(ctx, m.ID, dir)
+	if err != nil {
+		return zero, Model{}, err
+	}
+	return client, l.model(m), nil
 }

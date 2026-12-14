@@ -1,6 +1,7 @@
 package dict
 
 import (
+	"math/rand/v2"
 	"slices"
 	"testing"
 
@@ -79,4 +80,49 @@ func TestUsed(t *testing.T) {
 func replace(text string, terms []store.Term) string {
 	out, _ := ReplaceChanges(text, terms)
 	return out
+}
+
+// TestIndexedMatches compares the same dictionary with and without enough
+// disabled rows to trigger indexing. Short terms, overlapping matches, and
+// Unicode simple folds must all survive the prefix filter.
+func TestIndexedMatches(t *testing.T) {
+	rng := rand.New(rand.NewPCG(0, 42))
+	pieces := []string{" ", "\t\u2000", "a", "A", "奥", "奥拉", "豆", "リンク", "한", "K", "k", "Σ", "ς", "σ", "123", "ſ", "S", "😄", ",", "-"}
+	gen := func(n int) string {
+		var s string
+		for range n {
+			s += pieces[rng.IntN(len(pieces))]
+		}
+		return s
+	}
+	for range 500 {
+		var terms []store.Term
+		for range indexThreshold - 1 {
+			terms = append(terms, store.Term{ID: gen(1), Term: gen(1 + rng.IntN(3)), Aliases: []string{gen(1), gen(2), gen(3)}, Enabled: true})
+		}
+		text := gen(40)
+		indexed := append(terms, store.Term{})
+		got, changes := ReplaceChanges(text, indexed)
+		want, expected := ReplaceChanges(text, terms)
+		if got != want || !slices.Equal(changes, expected) || !slices.Equal(Used(text, indexed), Used(text, terms)) {
+			t.Fatalf("index changed the matches for %q, terms %+v", text, terms)
+		}
+	}
+}
+
+func TestIndexPrecedence(t *testing.T) {
+	terms := []store.Term{
+		{ID: "first", Term: "KΣ", Aliases: []string{"奥拉", "K  Σ"}, Enabled: true},
+		{ID: "second", Term: "Long", Aliases: []string{"奥拉", "奥拉林", "k σ"}, Enabled: true},
+		{ID: "third", Term: "林", Aliases: []string{"KΣ"}, Enabled: true},
+	}
+	terms = append(terms, make([]store.Term, indexThreshold)...)
+	got, changes := ReplaceChanges("奥拉林奥拉 K\tς kς", terms)
+	want := []Change{{"second", "奥拉林", "Long"}, {"first", "奥拉", "KΣ"}, {"first", "K\tς", "KΣ"}}
+	if got != "LongKΣ KΣ kς" || !slices.Equal(changes, want) {
+		t.Fatalf("%q %+v", got, changes)
+	}
+	if ids := Used("林 Long kς", terms); !slices.Equal(ids, []string{"first", "second", "third"}) {
+		t.Fatalf("Used = %q", ids)
+	}
 }

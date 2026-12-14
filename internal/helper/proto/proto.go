@@ -15,137 +15,64 @@
 // belong to no request: hotkey.event comes whenever the user presses a
 // bound key, app.activated whenever another app comes to the front.
 //
-// This package has no dependencies and no behaviour beyond encoding: the
+// This package has no behaviour beyond encoding: the
 // supervisor (internal/helper) owns process handling.
 package proto
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
+
+	"github.com/hehehai/VoxtMini/internal/envelope"
 )
 
 // Version is the protocol this app speaks, sent in helper.hello.
 const Version = 1
 
-// MaxLine bounds one message on the wire, in bytes (chunks stay far below).
-const MaxLine = 4 << 20
+const MaxLine = envelope.MaxLine
 
-// Message is one line on the wire. Exactly one shape applies:
-//
-//	request       id + method (+ params)        app → helper
-//	notification  method (+ params), no id      helper → app
-//	response      id + result | id + error      helper → app
-type Message struct {
-	ID     string          `json:"id,omitempty"`
-	Method string          `json:"method,omitempty"`
-	Params json.RawMessage `json:"params,omitempty"`
-	Result json.RawMessage `json:"result,omitempty"`
-	Error  *Error          `json:"error,omitempty"`
-}
-
-// Kind is a message's shape.
-type Kind int
+// Message is one request, notification or response on the wire.
+type Message envelope.Message[Error]
+type Kind = envelope.Kind
 
 const (
-	KindInvalid Kind = iota
-	KindRequest
-	KindNotification
-	KindResponse
+	KindInvalid      = envelope.KindInvalid
+	KindRequest      = envelope.KindRequest
+	KindNotification = envelope.KindNotification
+	KindResponse     = envelope.KindResponse
 )
 
-func (k Kind) String() string {
-	return [...]string{"invalid", "request", "notification", "response"}[k]
-}
+func (m *Message) Kind() Kind               { return (*envelope.Message[Error])(m).Kind() }
+func (m *Message) DecodeParams(v any) error { return envelope.DecodeRaw(m.Params, v) }
+func (m *Message) DecodeResult(v any) error { return envelope.DecodeRaw(m.Result, v) }
 
-// Kind classifies m.
-func (m *Message) Kind() Kind {
-	switch {
-	case m.Method != "" && m.Result == nil && m.Error == nil:
-		if m.ID != "" {
-			return KindRequest
-		}
-		return KindNotification
-	case m.Method == "" && m.ID != "" && (m.Result == nil) != (m.Error == nil):
-		return KindResponse
-	}
-	return KindInvalid
-}
-
-// Decode parses one line. It fails on malformed JSON and on messages that
-// are none of the three shapes.
 func Decode(line []byte) (Message, error) {
 	var m Message
-	if err := json.Unmarshal(line, &m); err != nil {
-		return Message{}, fmt.Errorf("proto: %w", err)
-	}
-	if m.Kind() == KindInvalid {
-		return Message{}, fmt.Errorf("proto: not a request, notification or response: %.200s", line)
+	if err := envelope.Decode("proto", line, &m); err != nil {
+		return Message{}, err
 	}
 	return m, nil
 }
 
-// Encode returns m as one line, with its trailing newline.
-func Encode(m Message) ([]byte, error) {
-	data, err := json.Marshal(m)
-	if err != nil {
-		return nil, err
-	}
-	return append(data, '\n'), nil
-}
+func Encode(m Message) ([]byte, error) { return envelope.Encode(m) }
 
-// NewRequest builds a request; params may be nil.
 func NewRequest(id, method string, params any) (Message, error) {
-	raw, err := marshalParams(params)
+	raw, err := envelope.Marshal(params)
 	return Message{ID: id, Method: method, Params: raw}, err
 }
 
-// NewNotification builds a notification; params may be nil.
 func NewNotification(method string, params any) (Message, error) {
-	raw, err := marshalParams(params)
-	return Message{Method: method, Params: raw}, err
+	return NewRequest("", method, params)
 }
 
-// NewResult builds a successful response; a nil result encodes as {}.
 func NewResult(id string, result any) (Message, error) {
-	if result == nil {
-		return Message{ID: id, Result: json.RawMessage(`{}`)}, nil
-	}
-	raw, err := json.Marshal(result)
+	raw, err := envelope.Result(result)
 	return Message{ID: id, Result: raw}, err
 }
 
-// NewError builds an error response.
 func NewError(id string, e *Error) Message { return Message{ID: id, Error: e} }
 
-func marshalParams(params any) (json.RawMessage, error) {
-	if params == nil {
-		return nil, nil
-	}
-	return json.Marshal(params)
-}
-
-// DecodeParams decodes m.Params into v. Unknown fields are ignored, so a
-// newer peer may add optional fields within protocol 1 (the fixture tests
-// decode strictly). Missing params decode as the zero value.
-func (m *Message) DecodeParams(v any) error { return decodeRaw(m.Params, v) }
-
-// DecodeResult decodes m.Result into v.
-func (m *Message) DecodeResult(v any) error { return decodeRaw(m.Result, v) }
-
-func decodeRaw(raw json.RawMessage, v any) error {
-	if len(raw) == 0 {
-		return nil
-	}
-	return json.Unmarshal(raw, v)
-}
-
-// Error is a response's failure.
-type Error struct {
-	Code    string          `json:"code"`
-	Message string          `json:"message"`
-	Data    json.RawMessage `json:"data,omitempty"`
-}
+type Error envelope.Error
 
 func (e *Error) Error() string { return e.Code + ": " + e.Message }
 

@@ -44,13 +44,16 @@ func newHarness(t *testing.T, prov asr.Provider, model LLM, cfgFn func(*Config, 
 	s.Dictionary.Enabled = true
 	cfg := Config{
 		Audio: h.audio, Text: h.text, History: h.hist,
-		Resolve: func(ctx context.Context, kind Kind, _ settings.Settings) (Services, error) {
+		Resolve: func(ctx context.Context, needs ModelNeeds, _ settings.Settings) (Services, error) {
 			h.mu.Lock()
 			defer h.mu.Unlock()
 			if h.resolveErr != nil {
 				return Services{}, h.resolveErr
 			}
-			svc := Services{ASR: h.asr, ASRInfo: Model{ID: "doubao", Name: "Doubao", Model: "seed"}, VAD: h.vadModel}
+			var svc Services
+			if needs.Speech {
+				svc = Services{ASR: h.asr, ASRInfo: Model{ID: "doubao", Name: "Doubao", Model: "seed"}, VAD: h.vadModel}
+			}
 			if h.llm != nil {
 				svc.LLM, svc.LLMInfo = h.llm, Model{ID: "deepseek", Name: "DeepSeek", Model: "deepseek-chat"}
 			}

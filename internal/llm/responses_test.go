@@ -41,25 +41,18 @@ func rsStream(deltas ...string) []string {
 		"usage": map[string]any{"input_tokens": 5, "output_tokens": 2, "total_tokens": 7}}}))
 }
 
-func rsBackend(t *testing.T, f *fake, cfg ProviderConfig) Backend {
-	t.Helper()
+func (f *fake) responses(cfg ProviderConfig) Backend {
+	f.t.Helper()
 	if cfg.ID == "" {
 		cfg.ID = "openai"
 	}
-	if cfg.API == "" {
-		cfg.API = APIResponses
-	}
-	cfg.BaseURL = f.srv.URL
-	b, err := NewBackend(cfg, f.srv.Client(), StaticSecrets{"llm.openai": "sk-test", "llm.dashscope": "dk", "llm.volcengine": "vk", "llm.xai": "xk"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return b
+	cfg.API = APIResponses
+	return f.backend(cfg)
 }
 
 func TestResponsesNonStreaming(t *testing.T) {
 	f := newFake(t, jsonReply(200, rsText("hola")))
-	b := rsBackend(t, f, ProviderConfig{})
+	b := f.responses(ProviderConfig{})
 	if in := b.Info(); in.Transport != TransportResponses || in.ID != "openai" {
 		t.Fatalf("info %+v", in)
 	}
@@ -88,7 +81,7 @@ func TestResponsesNonStreaming(t *testing.T) {
 func TestResponsesStreaming(t *testing.T) {
 	f := newFake(t, sse(rsStream("Hel", "lo")...))
 	var got []string
-	resp, err := rsBackend(t, f, ProviderConfig{}).Chat(context.Background(), Request{Messages: msgs("x"), OnDelta: func(d string) { got = append(got, d) }})
+	resp, err := f.responses(ProviderConfig{}).Chat(context.Background(), Request{Messages: msgs("x"), OnDelta: func(d string) { got = append(got, d) }})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,7 +94,7 @@ func TestResponsesStreaming(t *testing.T) {
 	// No deltas, only the completed response's text: sent as one delta.
 	f2 := newFake(t, sse(ev(map[string]any{"type": "response.completed", "response": rsText("whole")})))
 	got = nil
-	resp, err = rsBackend(t, f2, ProviderConfig{}).Chat(context.Background(), Request{Messages: msgs("x"), OnDelta: func(d string) { got = append(got, d) }})
+	resp, err = f2.responses(ProviderConfig{}).Chat(context.Background(), Request{Messages: msgs("x"), OnDelta: func(d string) { got = append(got, d) }})
 	if err != nil || resp.Text != "whole" || len(got) != 1 {
 		t.Fatalf("%v %+v %q", err, resp, got)
 	}
@@ -111,19 +104,19 @@ func TestResponsesIncomplete(t *testing.T) {
 	inc := rsText("cut")
 	inc["status"], inc["incomplete_details"] = "incomplete", map[string]any{"reason": "max_output_tokens"}
 	f := newFake(t, jsonReply(200, inc))
-	resp, err := rsBackend(t, f, ProviderConfig{}).Chat(context.Background(), Request{Messages: msgs("x"), MaxTokens: 100})
+	resp, err := f.responses(ProviderConfig{}).Chat(context.Background(), Request{Messages: msgs("x"), MaxTokens: 100})
 	if err != nil || resp.FinishReason != FinishLength || resp.Text != "cut" {
 		t.Fatalf("%v %+v", err, resp)
 	}
 	f2 := newFake(t, sse(ev(map[string]any{"type": "response.output_text.delta", "delta": "cu"}),
 		ev(map[string]any{"type": "response.incomplete", "response": inc})))
-	resp, err = rsBackend(t, f2, ProviderConfig{}).Chat(context.Background(), Request{Messages: msgs("x"), OnDelta: func(string) {}})
+	resp, err = f2.responses(ProviderConfig{}).Chat(context.Background(), Request{Messages: msgs("x"), OnDelta: func(string) {}})
 	if err != nil || resp.FinishReason != FinishLength || resp.Text != "cu" {
 		t.Fatalf("%v %+v", err, resp)
 	}
 	// Probe accepts an answer cut short.
 	f3 := newFake(t, jsonReply(200, inc))
-	if _, err := Probe(context.Background(), rsBackend(t, f3, ProviderConfig{}), ""); err != nil {
+	if _, err := Probe(context.Background(), f3.responses(ProviderConfig{}), ""); err != nil {
 		t.Fatal(err)
 	}
 	if f3.requests()[0].Body["max_output_tokens"] != float64(minOutputTokens) {
@@ -154,7 +147,7 @@ func TestResponsesErrors(t *testing.T) {
 			if !strings.HasSuffix(c.name, "body") && !strings.HasPrefix(c.name, "http") {
 				req.OnDelta = func(string) {}
 			}
-			_, err := rsBackend(t, f, ProviderConfig{}).Chat(context.Background(), req)
+			_, err := f.responses(ProviderConfig{}).Chat(context.Background(), req)
 			if Code(err) != c.code {
 				t.Fatalf("err %v, want %s", err, c.code)
 			}
@@ -175,7 +168,7 @@ func TestResponsesJSONFormats(t *testing.T) {
 		{"volcengine", "", schema, ""},
 	} {
 		f := newFake(t, jsonReply(200, rsText(`{"a":1}`)))
-		_, err := rsBackend(t, f, ProviderConfig{ID: c.id}).Chat(context.Background(), Request{Messages: msgs("x"), Format: FormatJSON, Schema: c.schema})
+		_, err := f.responses(ProviderConfig{ID: c.id}).Chat(context.Background(), Request{Messages: msgs("x"), Format: FormatJSON, Schema: c.schema})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -198,7 +191,7 @@ func TestResponsesRelax(t *testing.T) {
 		jsonReply(400, map[string]any{"error": map[string]any{"message": "unknown field store"}}),
 		jsonReply(400, map[string]any{"error": map[string]any{"message": "enable_thinking is not supported"}}),
 		jsonReply(200, rsText("ok")))
-	b := rsBackend(t, f, ProviderConfig{ID: "dashscope", ExtraBody: map[string]any{"x": 1}})
+	b := f.responses(ProviderConfig{ID: "dashscope", ExtraBody: map[string]any{"x": 1}})
 	if _, err := b.Chat(context.Background(), Request{Messages: msgs("x"), Temperature: F64(0.3)}); err != nil {
 		t.Fatal(err)
 	}
@@ -276,13 +269,7 @@ func TestSearchSupported(t *testing.T) {
 func TestWebSearchOnlyForRewrite(t *testing.T) {
 	tools := func(cfg ProviderConfig, skill Skill, reply http.HandlerFunc) any {
 		f := newFake(t, reply)
-		if cfg.BaseURL == "" {
-			cfg.BaseURL = f.srv.URL
-		}
-		b, err := NewBackend(cfg, f.srv.Client(), StaticSecrets{"llm.openai": "k", "llm.zhipu": "z", "llm.anthropic": "a"})
-		if err != nil {
-			t.Fatal(err)
-		}
+		b := f.backend(cfg)
 		if _, err := b.Chat(context.Background(), Request{Messages: msgs("x"), Skill: skill}); err != nil {
 			t.Fatal(err)
 		}
@@ -328,9 +315,7 @@ func TestAnthropicSearchBlocks(t *testing.T) {
 		map[string]any{"type": "text", "text": "is 42."},
 	}
 	f := newFake(t, jsonReply(200, map[string]any{"model": "c", "content": content, "stop_reason": "end_turn", "usage": map[string]any{"input_tokens": 3, "output_tokens": 4}}))
-	p, _ := LookupPreset("anthropic")
-	p.BaseURL = f.srv.URL
-	resp, err := NewAnthropic(p, f.srv.Client(), keys()).Chat(context.Background(), Request{Messages: msgs("x")})
+	resp, err := f.backend(ProviderConfig{ID: "anthropic"}).Chat(context.Background(), Request{Messages: msgs("x")})
 	if err != nil || resp.Text != "The answer is 42." {
 		t.Fatalf("%v %q", err, resp.Text)
 	}
@@ -349,9 +334,8 @@ func TestAnthropicSearchBlocks(t *testing.T) {
 		delta(3, "Forty"), delta(3, "-two"),
 		data(map[string]any{"type": "message_delta", "delta": map[string]any{"stop_reason": "end_turn"}, "usage": map[string]any{"output_tokens": 9}}),
 		data(map[string]any{"type": "message_stop"})))
-	p.BaseURL = f2.srv.URL
 	var streamed strings.Builder
-	resp, err = NewAnthropic(p, f2.srv.Client(), keys()).Chat(context.Background(), Request{Messages: msgs("x"), OnDelta: func(s string) { streamed.WriteString(s) }})
+	resp, err = f2.backend(ProviderConfig{ID: "anthropic"}).Chat(context.Background(), Request{Messages: msgs("x"), OnDelta: func(s string) { streamed.WriteString(s) }})
 	if err != nil || resp.Text != "Forty-two" || streamed.String() != "Searching.Forty-two" || resp.Usage.CompletionTokens != 9 {
 		t.Fatalf("%v %+v streamed %q", err, resp, streamed.String())
 	}
@@ -363,7 +347,7 @@ func TestResponsesFirstTokenTimeout(t *testing.T) {
 		w.(http.Flusher).Flush()
 		<-r.Context().Done()
 	})
-	c := &Client{Backend: rsBackend(t, f, ProviderConfig{}), Sleep: noSleep}
+	c := &Client{Backend: f.responses(ProviderConfig{}), Sleep: noSleep}
 	start := time.Now()
 	_, err := c.Chat(context.Background(), Request{Messages: msgs("x"), FirstTokenTimeout: 100 * time.Millisecond, Timeout: 5 * time.Second})
 	var e *Error

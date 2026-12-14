@@ -30,6 +30,7 @@ let package = Package(
         .executable(name: "voxtmini-llm", targets: ["VoxtMiniLLM"]),
     ],
     dependencies: [
+        .package(path: "../swift-wire"),
         .package(url: "https://github.com/ml-explore/mlx-swift", exact: "0.31.6"),
         // FoundationModelsIntegration (on by default) needs macOS 27.
         .package(url: "https://github.com/ml-explore/mlx-swift-lm.git", revision: "c6446cf7bfb7cea76408013b614d4b2c530eaa03", traits: []),
@@ -39,6 +40,7 @@ let package = Package(
     targets: [
         .target(
             name: "VoxtMiniLLMKit",
+            dependencies: [.product(name: "VoxtMiniWire", package: "swift-wire")],
             path: "Sources/VoxtMiniLLMKit"
         ),
         .executableTarget(

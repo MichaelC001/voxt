@@ -76,8 +76,10 @@ func CanonicalPattern(p string) string {
 		p = p[i+3:]
 	}
 	host, path, hasPath := strings.Cut(p, "/")
-	if h, _, err := net.SplitHostPort(host); err == nil {
-		host = h
+	if strings.Contains(host, ":") {
+		if h, _, err := net.SplitHostPort(host); err == nil {
+			host = h
+		}
 	}
 	host = strings.TrimSuffix(host, ".")
 	host = strings.TrimPrefix(host, "www.")
@@ -109,7 +111,9 @@ var (
 
 // CheckPattern says whether p is a usable rule: a host (with "*" for any
 // part, "*.example.com"), then a path that may use "*".
-func CheckPattern(p string) error {
+func CheckPattern(p string) error { return checkPattern(p, CanonicalPattern(p)) }
+
+func checkPattern(p, canonical string) error {
 	raw := strings.TrimSpace(p)
 	if raw == "" {
 		return ErrPatternEmpty
@@ -124,8 +128,7 @@ func CheckPattern(p string) error {
 			return ErrPatternScheme
 		}
 	}
-	c := CanonicalPattern(raw)
-	host, _, _ := strings.Cut(c, "/")
+	host, _, _ := strings.Cut(canonical, "/")
 	if host == "" || host == "*" {
 		return ErrPatternHost
 	}
@@ -150,24 +153,20 @@ func CheckPattern(p string) error {
 // stands for any run of characters (also "/"); a host starting "*." also
 // matches the domain itself ("*.notion.so" matches notion.so).
 func MatchPattern(p string, a Address) bool {
-	if CheckPattern(p) != nil || a.Host == "" {
-		return false
-	}
-	c := CanonicalPattern(p)
-	s := a.String()
-	if glob(c, s) {
-		return true
-	}
-	if strings.HasPrefix(c, "*.") && glob(c[2:], s) {
-		return true
-	}
-	return false
+	return matchRank(p, a) >= 0
 }
 
-// specificity ranks a rule: the characters it fixes (all but "*"); a
-// longer literal rule is more specific.
-func specificity(p string) int {
-	return len(strings.ReplaceAll(CanonicalPattern(p), "*", ""))
+// matchRank returns -1 for a miss, otherwise the number of literal bytes.
+func matchRank(p string, a Address) int {
+	c := CanonicalPattern(p)
+	if a.Host == "" || checkPattern(p, c) != nil {
+		return -1
+	}
+	s := a.String()
+	if glob(c, s) || strings.HasPrefix(c, "*.") && glob(c[2:], s) {
+		return len(c) - strings.Count(c, "*")
+	}
+	return -1
 }
 
 // glob matches s against pattern, where "*" is any run of characters.

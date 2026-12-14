@@ -236,7 +236,7 @@ func (a *app) networkDialog() {
 			a.closeNetwork()
 		}
 	})
-	dialogFrame("net-dlg", openSig, i18n.T("Network"), i18n.T("How model downloads reach Hugging Face"), 540, func() {
+	a.dialogFrame("net-dlg", openSig, i18n.T("Network"), i18n.T("How model downloads reach Hugging Face"), 540, func() {
 		proxyTip := i18n.T("Automatic: the proxy in the Mac's network settings.")
 		if f.proxyMode == proxyNone {
 			proxyTip = ""
@@ -248,10 +248,8 @@ func (a *app) networkDialog() {
 			a.bump()
 		})
 		if f.proxyMode != proxyAuto && f.proxyMode != proxyNone {
-			proxyURLSig := bindSig(a, &f.proxyURL)
-			ui.TextInput(proxyURLSig).Placeholder("http://127.0.0.1:7890").OnChange(func() {
-				f.proxyURL = proxyURLSig.Get()
-			}).Key("net-proxy-url").Label(i18n.T("Proxy address")).Style(style.Font("monospace"), style.Width(px(t, 320)))
+			a.formInput(&f.proxyURL).Placeholder("http://127.0.0.1:7890").Key("net-proxy-url").Label(i18n.T("Proxy address")).
+				Style(style.Font("monospace"), style.Width(px(t, 320)))
 			if f.proxyErr != "" {
 				caption(f.proxyErr).Style(style.TextColor(style.Palette.Danger))
 			}

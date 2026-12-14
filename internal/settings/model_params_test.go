@@ -69,3 +69,13 @@ func TestModelParamsMigrate(t *testing.T) {
 		t.Errorf("saved %s", data)
 	}
 }
+
+func BenchmarkNormalizeModelParams(b *testing.B) {
+	m := Models{Params: map[string]ModelParams{
+		"llm.balanced":      {Temperature: f64(0.3), TopP: f64(0.9), RepetitionPenalty: f64(1.1)},
+		"asr.whisper-turbo": {DetectLanguage: true},
+	}}
+	for b.Loop() {
+		normalizeParams(m)
+	}
+}

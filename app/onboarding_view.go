@@ -18,6 +18,7 @@ import (
 func (a *app) onboarding() {
 	c := ui.Current()
 	if !a.ob.open {
+		a.fades.setup.reset()
 		return
 	}
 	t := c.Theme()
@@ -29,12 +30,11 @@ func (a *app) onboarding() {
 			a.closeOnboarding()
 		}
 	})
-	ui.DialogBase(openSig, func(backdrop, panel ui.Element) {
-		backdrop.Style(style.Background(style.RGBA(0, 0, 0, 0.35)))
+	a.dialogOverlay("onboarding", openSig, standardDialog, func(_, panel ui.Element) {
 		// Its size follows the window's in bindings (shell.go, shellLayout).
 		dw := func() float32 { sz := size.Get(); w, _ := onboardingDialogSize(t, sz.Width, sz.Height); return w }
 		dh := func() float32 { sz := size.Get(); _, h := onboardingDialogSize(t, sz.Width, sz.Height); return h }
-		panel.Key("onboarding").Style(
+		panel.Style(
 			style.Width(dw), style.Height(dh),
 			style.Radius(px(t, radiusCard)),
 			style.Background(k.Bg),
@@ -43,7 +43,7 @@ func (a *app) onboarding() {
 		).Label(i18n.T("Set up VoxtMini"))
 		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
 			a.obHeader()
-			ui.ScrollView().Key("ob-scroll-"+itoa(a.ob.step)).TrackScroll(a.scrollOf("ob/"+itoa(a.ob.step))).Style(style.Grow(1), style.MinHeight(0)).Children(func() {
+			ui.ScrollView().Key("ob-scroll-"+itoa(a.ob.step)).TrackScroll(a.scrollOf("ob/"+itoa(a.ob.step))).Style(style.Grow(1), style.MinHeight(0), a.fades.setup.show(itoa(a.ob.step))).Children(func() {
 				ui.Column().Style(style.Padding(px(t, sp2), px(t, obPadX), px(t, sp5)), style.Gap(px(t, sp3))).Children(func() {
 					a.obTitle()
 					switch a.ob.step {
@@ -130,12 +130,9 @@ func (a *app) obHeader() {
 // obStepsSpacing is the breadcrumbs' gap and arrow size: 6 and 12, or
 // 3 and 10 when those would wrap them (English with the try steps
 // checked); they wrap only if even that is too wide.
-func (a *app) obStepsSpacing(steps []string) (gap, arrow float32) {
+func (a *app) obStepsSpacing(steps []string) (gap, arrow func() float32) {
 	c := ui.Current()
 	t := curTheme(c)
-	sz := c.Size().Peek()
-	dw, _ := onboardingDialogSize(t, sz.Width, sz.Height)
-	room := dw - px(t, obPadX+sp3+sp2+28+2) // the header's padding, gap, × and rounding
 	var need float32
 	for i, s := range steps {
 		var weight int
@@ -150,10 +147,26 @@ func (a *app) obStepsSpacing(steps []string) (gap, arrow float32) {
 		}
 	}
 	gaps := float32(len(steps) - 1)
-	if need+gaps*px(t, 12+2*6) <= room {
-		return px(t, 6), px(t, 12)
+	// Shape the labels once; only the space for them changes on resize.
+	wide := ui.NewMemo(func() bool {
+		sz := c.Size().Get()
+		dw, _ := onboardingDialogSize(t, sz.Width, sz.Height)
+		room := dw - px(t, obPadX+sp3+sp2+28+2) // the header's padding, gap, × and rounding
+		return need+gaps*px(t, 12+2*6) <= room
+	})
+	gap = func() float32 {
+		if wide.Get() {
+			return px(t, 6)
+		}
+		return px(t, 3)
 	}
-	return px(t, 3), px(t, 10)
+	arrow = func() float32 {
+		if wide.Get() {
+			return px(t, 12)
+		}
+		return px(t, 10)
+	}
+	return gap, arrow
 }
 
 // obTitle is the step's big title and its line of explanation.

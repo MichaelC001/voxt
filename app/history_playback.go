@@ -31,10 +31,9 @@ type recPlayer interface {
 
 // recPlayback is the recording that plays (or is paused) in the details.
 type recPlayback struct {
-	id      string // the entry whose recording it is ("" none)
-	p       recPlayer
-	opening bool // the file is being opened
-	ticking bool // a ticker redraws the progress
+	id  string // the entry whose recording it is ("" none)
+	p   recPlayer
+	seq int // distinguishes two opens even for the same recording
 	// open opens a recording's file, paused; nil is openRecording. Tests
 	// set it.
 	open func(path string) (recPlayer, error)
@@ -65,24 +64,28 @@ func (a *app) stopRecording() {
 	if r.p != nil {
 		r.p.Close()
 	}
-	r.id, r.p, r.opening = "", nil, false
+	r.seq++
+	r.id, r.p = "", nil
 }
 
 // toggleRecording plays e's recording, or pauses it while it plays.
 func (a *app) toggleRecording(e store.Entry) {
 	r := &a.hist.play
-	if r.id == e.ID && r.p != nil {
+	if r.id == e.ID {
+		if r.p == nil {
+			return // opening
+		}
 		if r.p.Playing() {
 			r.p.Pause()
 		} else {
 			r.p.Play()
-			a.tickRecording()
 		}
-		a.bump()
+		a.bumpLive()
 		return
 	}
 	a.stopRecording()
-	r.id, r.opening = e.ID, true
+	r.id = e.ID
+	seq := r.seq
 	open := r.open
 	if open == nil {
 		open = openRecording
@@ -90,14 +93,13 @@ func (a *app) toggleRecording(e store.Entry) {
 	hs := a.lib.store.History()
 	a.async(func() {
 		p, err := open(hs.AudioPath(e.Audio)) // AudioPath reads the disk
-		a.post(func() {
-			if r.id != e.ID || !r.opening { // stopped, or another one, meanwhile
+		a.dispatch(func() {
+			if r.seq != seq {
 				if p != nil {
 					p.Close()
 				}
 				return
 			}
-			r.opening = false
 			if err != nil {
 				r.id = ""
 				a.toast(i18n.T("Could not play the recording: %v", err))
@@ -105,37 +107,9 @@ func (a *app) toggleRecording(e store.Entry) {
 			}
 			r.p = p
 			p.Play()
-			a.tickRecording()
+			a.bumpLive()
 		})
 	})
-}
-
-// tickRecording redraws the progress while the recording plays (only
-// with a window: tests draw when they want).
-func (a *app) tickRecording() {
-	r := &a.hist.play
-	if r.ticking || a.win == nil {
-		return
-	}
-	r.ticking = true
-	go func() {
-		t := time.NewTicker(250 * time.Millisecond)
-		defer t.Stop()
-		for range t.C {
-			done := make(chan bool, 1)
-			a.post(func() {
-				still := r.p != nil && r.p.Playing()
-				if !still {
-					r.ticking = false
-				}
-				a.liveOnlyPost = still // the progress only (live.go)
-				done <- still
-			})
-			if !<-done {
-				return
-			}
-		}
-	}()
 }
 
 // recordingRow is the play button, the progress and the times of e's
@@ -165,9 +139,18 @@ func (a *app) recordingRow(e store.Entry) {
 		return min(1, float64(pos)/float64(dur))
 	}
 	ui.Row().Key("hist-play").Style(style.Gap(px(t, sp3)), style.Align(style.Center)).Children(func() {
-		playButton(r.playing(e.ID), false, 28).Key("hist-play-btn").OnClick(func() {
-			if !r.opening {
-				a.toggleRecording(e)
+		// Only replace the button when playback changes. The last tick
+		// at EOF restores Play; leaving the row cancels the timer.
+		ui.DynamicOn(func() bool {
+			_ = a.liveRev.Get()
+			return r.playing(e.ID)
+		}, func(playing bool) {
+			playButton(playing, false, 28).Key("hist-play-btn").OnClick(func() { a.toggleRecording(e) })
+			if playing && !a.winAway {
+				ui.Dynamic(func() {
+					_ = a.liveRev.Get()
+					a.tickWhile(250*time.Millisecond, true)
+				})
 			}
 		})
 		ui.ProgressBar(frac).Label(i18n.T("Recording")).Style(style.Grow(1), style.MinWidth(0))

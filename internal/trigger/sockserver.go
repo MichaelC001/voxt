@@ -91,7 +91,7 @@ func (s *SocketServer) acceptLoop() {
 func (s *SocketServer) handle(conn net.Conn) {
 	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
 	sc := bufio.NewScanner(conn)
-	sc.Buffer(make([]byte, 16<<10), 1<<20)
+	sc.Buffer(nil, 1<<20)
 	if !sc.Scan() {
 		return
 	}
@@ -102,10 +102,11 @@ func (s *SocketServer) handle(conn net.Conn) {
 	}
 	_ = conn.SetDeadline(time.Time{})
 
-	var resp ctlbridge.ControlResponse
+	var err error
+	resp := ctlbridge.ControlResponse{OK: true}
 	switch req.Method {
 	case "trigger":
-		res, err := s.svc.Trigger(s.ctx, Request{
+		resp, err = s.svc.Trigger(s.ctx, Request{
 			Feature:        req.Feature,
 			Action:         ParseAction(req.Action),
 			Device:         req.Device,
@@ -117,60 +118,29 @@ func (s *SocketServer) handle(conn net.Conn) {
 			Source:         req.Source,
 			Wait:           req.Wait,
 		})
-		resp = ctlbridge.ControlResponse{
-			OK:        res.OK && err == nil,
-			Error:     res.Error,
-			SessionID: res.SessionID,
-			Feature:   res.Feature,
-			State:     res.State,
-			Text:      res.Text,
-			Delivered: res.Delivered,
-			Debounced: res.Debounced,
-			Device:    res.Device,
-			Focus:     res.Focus,
-		}
-		if err != nil && resp.Error == "" {
-			resp.Error = err.Error()
-		}
 	case "devices":
-		devs, err := s.svc.Devices(s.ctx)
-		if err != nil {
-			resp = ctlbridge.ControlResponse{OK: false, Error: err.Error()}
-		} else {
-			resp = ctlbridge.ControlResponse{OK: true, Devices: devs}
-		}
+		resp.Devices, err = s.svc.Devices(s.ctx)
 	case "focus":
-		focus, err := s.svc.Focus(s.ctx)
-		if err != nil {
-			resp = ctlbridge.ControlResponse{OK: false, Error: err.Error()}
-		} else {
-			resp = ctlbridge.ControlResponse{OK: true, Focus: focus}
-		}
+		resp.Focus, err = s.svc.Focus(s.ctx)
 	case "status":
 		if !s.svc.cfg.Settings().Trigger.Enabled {
-			resp = ctlbridge.ControlResponse{OK: false, Error: ErrDisabled.Error()}
+			err = ErrDisabled
 		} else {
-			st := s.svc.Status()
-			resp = ctlbridge.ControlResponse{
-				OK:        true,
-				SessionID: st.SessionID,
-				Feature:   st.Feature,
-				State:     st.State,
-				Text:      st.Text,
-				Device:    st.Device,
-			}
+			resp = s.svc.Status()
 		}
 	default:
-		resp = ctlbridge.ControlResponse{OK: false, Error: fmt.Sprintf("unknown method %q", req.Method)}
+		err = fmt.Errorf("unknown method %q", req.Method)
+	}
+	if err != nil {
+		resp.OK = false
+		if resp.Error == "" {
+			resp.Error = err.Error()
+		}
 	}
 	writeResp(conn, resp)
 }
 
 func writeResp(conn net.Conn, resp ctlbridge.ControlResponse) {
-	b, err := json.Marshal(resp)
-	if err != nil {
-		return
-	}
 	_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-	_, _ = conn.Write(append(b, '\n'))
+	_ = json.NewEncoder(conn).Encode(resp)
 }

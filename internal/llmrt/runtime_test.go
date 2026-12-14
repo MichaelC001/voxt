@@ -195,9 +195,7 @@ func TestIdleStopAndRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(t, "the idle stop", func() bool { return rt.Status().State == Stopped })
-	if !logs.has("unused for") {
-		t.Error("no idle line")
-	}
+	waitFor(t, "idle log", func() bool { return logs.has("unused for") })
 	if _, err := b.Chat(context.Background(), llm.Request{Messages: []llm.Message{{Role: llm.User, Content: "hi"}}}); err != nil {
 		t.Fatal(err)
 	}
@@ -236,9 +234,7 @@ func TestSetIdleTimeout(t *testing.T) {
 	if took := time.Since(changed); took < 200*time.Millisecond {
 		t.Errorf("stopped %v after the change", took)
 	}
-	if !logs.has("unused for 200ms") {
-		t.Error("no idle line with the new time")
-	}
+	waitFor(t, "new idle time in the log", func() bool { return logs.has("unused for 200ms") })
 	chat()
 	rt.SetIdleTimeout(-1)
 	time.Sleep(400 * time.Millisecond)
@@ -427,5 +423,77 @@ func TestOpenNotInstalled(t *testing.T) {
 	}
 	if rt.Status().Starts != 0 {
 		t.Error("a failed Open started the process")
+	}
+}
+
+// Stop doesn't wait for an AfterFunc already running. Deliver it by hand
+// after the next use, then after switching to never unload.
+func TestSupersededIdleTimer(t *testing.T) {
+	rt, _ := newRuntime(t, "", func(c *Config) { c.IdleTimeout = time.Hour })
+	b, _ := NewModel(rt, Fast, mlxDir(t))
+	if err := b.Warm(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	rt.mu.Lock()
+	p, first := rt.proc, rt.idle
+	rt.mu.Unlock()
+	if _, err := rt.Memory(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	rt.mu.Lock()
+	second := rt.idle
+	rt.idleStop(p, first)
+	if first == nil || second == nil || first == second || rt.Status().State != Ready {
+		t.Fatal("a new use didn't replace the idle timeout")
+	}
+	rt.SetIdleTimeout(-1)
+	rt.mu.Lock()
+	rt.idleStop(p, second)
+	if st := rt.Status(); st.State != Ready || st.Starts != 1 || rt.Held() != Fast {
+		t.Fatalf("a stale timer stopped the fixed process: %+v", st)
+	}
+	if !rt.UnloadIdle(Fast) {
+		t.Error("a pressure request must still unload an idle fixed model")
+	}
+}
+
+// The fake logs before it answers shutdown. A new call then must wait
+// (and respect cancellation), not borrow the dying process.
+func TestIdleShutdownExcludesNewCalls(t *testing.T) {
+	var rt *Runtime
+	var checked bool
+	rt, _ = newRuntime(t, "", func(c *Config) {
+		c.IdleTimeout = time.Hour
+		c.Log = func(e core.LogEntry) {
+			if e.Message != "fake voxtmini-llm stopping" || checked {
+				return
+			}
+			checked = true
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+			if p, err := rt.ensure(ctx); !errors.Is(err, context.Canceled) || p != nil {
+				t.Errorf("ensure during shutdown: process %p, error %v", p, err)
+			}
+			if rt.UnloadIdle(Fast) {
+				t.Error("pressure claimed a second shutdown")
+			}
+		}
+	})
+	b, _ := NewModel(rt, Fast, mlxDir(t))
+	if err := b.Warm(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	rt.mu.Lock()
+	old := rt.proc
+	rt.idleStop(old, rt.idle)
+	if !checked {
+		t.Fatal("missed shutdown notification")
+	}
+	if err := b.Warm(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	rt.exited(old, "late exit")
+	if st := rt.Status(); st.State != Ready || st.Starts != 2 || rt.Held() != Fast {
+		t.Fatalf("replacement process: %+v", st)
 	}
 }

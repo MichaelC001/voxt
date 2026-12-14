@@ -1,6 +1,7 @@
 package omni
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -8,6 +9,7 @@ import (
 	"net/url"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -35,13 +37,14 @@ const eventBuffer = 64
 // partial text; the Final at Finish is the result. A preview that fails
 // stops quietly (the log says why): the Final still runs on the audio.
 type live struct {
-	a      *ASR
-	l      *lease
-	req    asr.StreamRequest
-	ctx    context.Context // Open's: it bounds the whole stream
-	cancel context.CancelFunc
-	conn   *websocket.Conn
-	out    chan []byte // messages for the socket's writer
+	a       *ASR
+	l       *lease
+	req     asr.StreamRequest
+	ctx     context.Context // Open's: it bounds the whole stream
+	cancel  context.CancelFunc
+	conn    *websocket.Conn
+	session string      // optional one-shot encoder handoff from the preview
+	out     chan []byte // immutable PCM for the socket's writer
 
 	// language and bias are the Final's: the model's language hint ("":
 	// it detects) and the context bias.
@@ -49,8 +52,8 @@ type live struct {
 	bias     bias
 
 	mu        sync.Mutex
-	audio     []byte  // everything sent, for the Final
-	queued    int     // bytes of audio in out
+	audio     []byte  // the Final's PCM, less reclaimed pieces
+	queued    int     // bytes in out or being written
 	previewed int     // bytes of audio written to the socket
 	preview   bool    // the socket still takes audio
 	pc        *pieces // a long recording's pieces (pieces.go), nil when the model has none
@@ -82,6 +85,7 @@ func openLive(ctx context.Context, a *ASR, l *lease, req asr.StreamRequest) (*li
 		conn.CloseNow()
 		return nil, asr.NetError(dctx, Provider, err)
 	}
+	var handoff string
 	for {
 		ev, err := readEvent(dctx, conn)
 		if err != nil {
@@ -89,6 +93,7 @@ func openLive(ctx context.Context, a *ASR, l *lease, req asr.StreamRequest) (*li
 			return nil, asr.NetError(dctx, Provider, err)
 		}
 		if ev.Type == "transcription_session.updated" {
+			handoff = ev.handoff()
 			break
 		}
 		if ev.Type == "error" {
@@ -97,7 +102,7 @@ func openLive(ctx context.Context, a *ASR, l *lease, req asr.StreamRequest) (*li
 		}
 	}
 	sctx, cancel := context.WithCancel(ctx)
-	s := &live{a: a, l: l, req: req, ctx: sctx, cancel: cancel, conn: conn,
+	s := &live{a: a, l: l, req: req, ctx: sctx, cancel: cancel, conn: conn, session: handoff,
 		language: a.hint(req.Lang, req.Others), bias: a.spec.ASR.contextBias(req.Hints, req.Prompt),
 		out: make(chan []byte, 1024), preview: true, events: make(chan asr.Event, eventBuffer)}
 	go s.write()
@@ -122,15 +127,31 @@ func openLive(ctx context.Context, a *ASR, l *lease, req asr.StreamRequest) (*li
 
 // realtimeEvent is a message of the realtime socket.
 type realtimeEvent struct {
-	Type    string `json:"type"`
-	Index   int    `json:"event_index"`
-	Segment int    `json:"segment_id"`
-	Text    string `json:"text"`
-	Final   bool   `json:"is_final"`
+	Type    string          `json:"type"`
+	Session json.RawMessage `json:"realtime_session"`
+	Index   int             `json:"event_index"`
+	Segment int             `json:"segment_id"`
+	Text    string          `json:"text"`
+	Final   bool            `json:"is_final"`
 	Error   *struct {
 		Type string `json:"type"`
 		Code string `json:"code"`
 	} `json:"error"`
+}
+
+// handoff ignores missing or malformed tokens without losing the session
+// acknowledgement itself (including when the field has the wrong JSON type).
+func (e realtimeEvent) handoff() string {
+	var token string
+	if json.Unmarshal(e.Session, &token) != nil || len(token) != 32 {
+		return ""
+	}
+	for _, c := range token {
+		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+			return ""
+		}
+	}
+	return token
 }
 
 func (e realtimeEvent) code() string {
@@ -169,7 +190,15 @@ func (s *live) Send(pcm []byte) error {
 	if s.finished || s.ended {
 		return &asr.Error{Kind: asr.KindProtocol, Provider: Provider, Detail: "the stream has ended"}
 	}
+	// Grow geometrically; the preview borrows the same copy as the Final.
+	start := len(s.audio)
+	if need := start + len(pcm); need > cap(s.audio) {
+		buf := make([]byte, start, max(asr.BytesPerSecond, 2*cap(s.audio), need))
+		copy(buf, s.audio)
+		s.audio = buf
+	}
 	s.audio = append(s.audio, pcm...)
+	pcm = s.audio[start:]
 	if s.pc != nil {
 		select {
 		case s.pc.wake <- struct{}{}:
@@ -184,11 +213,10 @@ func (s *live) Send(pcm []byte) error {
 		return nil
 	}
 	for len(pcm) > 0 {
-		part := pcm[:min(len(pcm), previewChunk)]
+		part := slices.Clip(pcm[:min(len(pcm), previewChunk)])
 		pcm = pcm[len(part):]
-		msg, _ := json.Marshal(map[string]string{"type": "input_audio_buffer.append", "audio": base64.StdEncoding.EncodeToString(part)})
 		select {
-		case s.out <- msg:
+		case s.out <- part:
 			s.queued += len(part)
 		default:
 			s.stopPreview("the preview's queue is full")
@@ -208,10 +236,24 @@ func (s *live) stopPreview(why string) {
 
 // write sends the queued messages in order.
 func (s *live) write() {
+	defer func() {
+		s.mu.Lock()
+		s.out, s.queued = nil, 0 // release queued PCM on a broken socket
+		s.mu.Unlock()
+	}()
+	var msg []byte
 	for {
 		select {
-		case msg := <-s.out:
-			n := audioBytes(msg)
+		case pcm := <-s.out:
+			msg = previewMessage(msg, pcm)
+			// Finish must not drain the backlog into a socket kept open
+			// for handoff. Only an already in-flight write may finish.
+			s.mu.Lock()
+			finished := s.finished
+			s.mu.Unlock()
+			if finished {
+				return
+			}
 			if err := s.conn.Write(s.ctx, websocket.MessageText, msg); err != nil {
 				s.mu.Lock()
 				if !s.finished {
@@ -221,8 +263,8 @@ func (s *live) write() {
 				return
 			}
 			s.mu.Lock()
-			s.queued -= n
-			s.previewed += n
+			s.queued -= len(pcm)
+			s.previewed += len(pcm)
 			s.mu.Unlock()
 		case <-s.ctx.Done():
 			return
@@ -230,15 +272,12 @@ func (s *live) write() {
 	}
 }
 
-// audioBytes is the PCM an append message carries.
-func audioBytes(msg []byte) int {
-	var m struct {
-		Audio string `json:"audio"`
-	}
-	if json.Unmarshal(msg, &m) != nil {
-		return 0
-	}
-	return base64.StdEncoding.DecodedLen(len(m.Audio))
+// previewMessage reuses the writer's buffer. Standard base64 never needs
+// escaping inside a JSON string.
+func previewMessage(dst, pcm []byte) []byte {
+	dst = append(dst[:0], `{"audio":"`...)
+	dst = base64.StdEncoding.AppendEncode(dst, pcm)
+	return append(dst, `","type":"input_audio_buffer.append"}`...)
 }
 
 // read turns the socket's segments into partials.
@@ -271,24 +310,34 @@ func (s *live) read() {
 	}
 }
 
-// Finish ends the audio: the preview's socket closes and the Final runs
-// on everything sent (on what the pieces left, after the piece on its
-// way); its result is the last event.
+// Finish ends the audio and runs the Final on everything sent (on what
+// the pieces left, after the piece on its way). Keep the socket until end
+// only for an uncut Qwen3-ASR Final large enough to reuse encoder work.
+// Never wait for the preview: the server checks the audio for an exact match.
 func (s *live) Finish() error {
 	s.mu.Lock()
 	if s.finished || s.ended {
 		s.mu.Unlock()
 		return nil
 	}
+	var session string
+	// Only the first realtime segment can hand off its windows. It rolls
+	// over at MaxSegment, even when the Final still fits in one chunk.
+	n, tuning := len(s.audio), s.a.spec.ASR
+	if s.preview && s.a.spec.Kind == kindQwen3ASR && (s.pc == nil || !s.pc.cutting) &&
+		n >= 8*asr.BytesPerSecond && n < 2*samplesOf(tuning.MaxSegment) && n <= 2*int(tuning.ChunkSeconds*sampleRate) {
+		session = s.session
+	}
 	s.finished, s.preview = true, false
-	pcm := s.audio
 	s.mu.Unlock()
 	go func() {
-		s.conn.CloseNow()
+		if session == "" {
+			s.conn.CloseNow()
+		}
 		start := time.Now()
 		language := s.language
 		var texts []string
-		done, busy := 0, time.Duration(0)
+		done, startAt, busy := 0, 0, time.Duration(0)
 		if pc := s.pc; pc != nil {
 			select {
 			case pc.wake <- struct{}{}:
@@ -296,19 +345,22 @@ func (s *live) Finish() error {
 			}
 			<-pc.exited
 			s.mu.Lock()
-			done, texts, busy = pc.done, slices.Clone(pc.texts), pc.busy
+			done, startAt, texts, busy = pc.done, pc.start, slices.Clone(pc.texts), pc.busy
 			if pc.language != "" {
 				language = pc.language
 			}
 			s.mu.Unlock()
 		}
+		// The in-flight piece may have compacted audio while we waited.
+		tail := s.audio[startAt:]
+		s.audio = nil
 		text := ""
 		var err error
-		if tail := pcm[done:]; len(tail) > 0 {
-			text, language, err = s.a.final(s.ctx, s.l, tail, language, s.bias)
+		if len(tail) > 0 {
+			text, language, err = s.a.final(s.ctx, s.l, tail, language, s.bias, session)
 		}
 		took := time.Since(start)
-		s.logFinal(pcm, done, len(texts), busy, took, err)
+		s.logFinal(len(tail), done, len(texts), busy, took, err)
 		if err != nil {
 			if s.ctx.Err() != nil {
 				err = asr.NetError(s.ctx, Provider, s.ctx.Err())
@@ -317,7 +369,7 @@ func (s *live) Finish() error {
 			return
 		}
 		text = joinParts(append(texts, text))
-		res := asr.Result{Text: text, Lang: language, Duration: asr.Duration(pcm, sampleRate), Model: s.a.spec.ID, Latency: took}
+		res := asr.Result{Text: text, Lang: language, Duration: pcmDuration(done + len(tail)), Model: s.a.spec.ID, Latency: took}
 		s.end(asr.Event{Kind: asr.EventFinal, Text: text, Result: res})
 	}()
 	return nil
@@ -330,11 +382,11 @@ const slowFinal = 5 * time.Second
 // logFinal logs the Final after Stop: the audio, the pieces recognised
 // while it recorded, the rest, and the Mac's memory when it was slow or
 // failed.
-func (s *live) logFinal(pcm []byte, done, pieces int, busy, took time.Duration, err error) {
-	d := func(b []byte) time.Duration { return asr.Duration(b, sampleRate).Round(100 * time.Millisecond) }
-	line := fmt.Sprintf("%s: Final of %v of audio", s.a.spec.ID, d(pcm))
+func (s *live) logFinal(tail, done, pieces int, busy, took time.Duration, err error) {
+	d := func(n int) time.Duration { return pcmDuration(n).Round(100 * time.Millisecond) }
+	line := fmt.Sprintf("%s: Final of %v of audio", s.a.spec.ID, d(done+tail))
 	if pieces > 0 {
-		line += fmt.Sprintf(": %d pieces while it recorded (%v of audio in %v), the rest (%v)", pieces, d(pcm[:done]), busy.Round(100*time.Millisecond), d(pcm[done:]))
+		line += fmt.Sprintf(": %d pieces while it recorded (%v of audio in %v), the rest (%v)", pieces, d(done), busy.Round(100*time.Millisecond), d(tail))
 	}
 	level := "info"
 	switch {
@@ -407,14 +459,19 @@ func (s *live) end(ev asr.Event) {
 // is ignored.
 type assembler struct {
 	lastIndex   int
-	finals      map[int]string
+	finals      []finalSegment  // by segment ID
+	confirmed   strings.Builder // finals joined in order
 	provSegment int
 	provText    string
-	hasProv     bool
+}
+
+type finalSegment struct {
+	id   int
+	text string
 }
 
 // apply takes one segment event and returns the text to show, false when
-// nothing changed.
+// the event was ignored.
 func (a *assembler) apply(index, segment int, text string, final bool) (string, bool) {
 	if index > 0 {
 		if index <= a.lastIndex {
@@ -422,35 +479,48 @@ func (a *assembler) apply(index, segment int, text string, final bool) (string, 
 		}
 		a.lastIndex = index
 	}
-	if a.finals == nil {
-		a.finals = map[int]string{}
-	}
-	if final {
-		a.finals[segment] = text
-		if a.hasProv && a.provSegment == segment {
-			a.hasProv, a.provText = false, ""
+	i, done := slices.BinarySearchFunc(a.finals, segment, func(f finalSegment, id int) int {
+		return cmp.Compare(f.id, id)
+	})
+	if !final {
+		if done {
+			return "", false
 		}
-	} else if _, done := a.finals[segment]; !done {
-		a.provSegment, a.provText, a.hasProv = segment, text, true
+		a.provSegment, a.provText = segment, text
+		return a.text(), true
+	}
+	if a.provSegment == segment {
+		a.provText = ""
+	}
+	if i == len(a.finals) {
+		a.finals = append(a.finals, finalSegment{segment, text})
+		appendPart(&a.confirmed, text)
 	} else {
-		return "", false
+		// Only a correction or a late segment needs a full rebuild.
+		if done {
+			a.finals[i].text = text
+		} else {
+			a.finals = slices.Insert(a.finals, i, finalSegment{segment, text})
+		}
+		a.confirmed.Reset()
+		for _, f := range a.finals {
+			appendPart(&a.confirmed, f.text)
+		}
 	}
 	return a.text(), true
 }
 
 // text is the confirmed segments in order, then the provisional one.
 func (a *assembler) text() string {
-	ids := make([]int, 0, len(a.finals))
-	for id := range a.finals {
-		ids = append(ids, id)
+	if a.provText == "" {
+		return a.confirmed.String()
 	}
-	slices.Sort(ids)
-	parts := make([]string, 0, len(ids)+1)
-	for _, id := range ids {
-		parts = append(parts, a.finals[id])
+	if a.confirmed.Len() == 0 {
+		return strings.TrimSpace(a.provText)
 	}
-	if a.hasProv {
-		parts = append(parts, a.provText)
-	}
-	return joinParts(parts)
+	var b strings.Builder
+	b.Grow(a.confirmed.Len() + 1 + len(a.provText))
+	b.WriteString(a.confirmed.String())
+	appendPart(&b, a.provText)
+	return b.String()
 }

@@ -40,15 +40,7 @@ func (a *app) shortcutsSettings() {
 	k := tok(t)
 	a.presetRow("sc-preset")
 	caption(i18n.T("Click a row to change it on its feature's page."))
-	if !a.hotkeys.Installed {
-		notice("sc-no-tap", noticeWarn,
-			i18n.T("Without Accessibility, only plain key combos work."),
-			i18n.T("fn, a single modifier, mouse buttons, double taps and long presses need Accessibility; ⌃⌥⇧⌘ with a key works without it."), func() {
-				ui.Button(i18n.T("Open Permissions")).Key("sc-open-perms").OnClick(func() {
-					a.navigate("/settings/permissions")
-				})
-			}, nil)
-	}
+	a.shortcutNotice("sc")
 	f := a.prefs.Features
 	keysW := px(t, 96)
 	card().Style(style.Gap(0), style.Padding(px(t, sp2))).Children(func() {
@@ -61,16 +53,17 @@ func (a *app) shortcutsSettings() {
 			head(i18n.T("Shortcut")).Style(style.Width(keysW), style.Shrink(0))
 			ui.Box().Style(style.Width(px(t, shortcutMarksW+14+sp2)), style.NoShrink(true)) // the marks and the chevron
 		})
-		for _, feat := range append(append([]string{}, hotkey.Features...), hotkey.PasteLast) {
+		problems := uitext.HotkeyProblems(f)
+		for _, feat := range hotkey.AllFeatures {
 			hs := hotkey.HotkeysOf(f, feat)
-			problems := uitext.HotkeyProblems(f, feat) // feature_keys_text.go
+
 			if len(hs) == 0 {
 				a.shortcutRow(feat, 0, nil, nil, keysW)
 				continue
 			}
 			for i := range hs {
 				// The other ActNow apps on the same keys (settings_shortcuts_family.go).
-				lines := append(slices.Clone(problems[i]), a.conflictLines(feat, i)...)
+				lines := append(problems[feat][i], a.conflictLines(feat, i)...)
 				a.shortcutRow(feat, i, &hs[i], lines, keysW)
 			}
 		}
@@ -117,7 +110,7 @@ func (a *app) shortcutRow(feature string, i int, h *settings.Hotkey, problems []
 						ui.Text(keys).Style(style.FontSize(px(t, fsCaption)), style.TextColor(k.Text3), style.SingleLine(true))
 						return
 					}
-					kbd(keys).Style(style.MinWidth(0), style.Ellipsis("…")) // shell_commands.go
+					kbd(keys).Style(style.MinWidth(0), style.Ellipsis("…")) // shell_commands_view.go
 					trig := uitext.TriggerText(h.Trigger)
 					if feature == hotkey.PasteLast {
 						trig = uitext.TriggerText(settings.TriggerTap) // always a tap
@@ -125,12 +118,8 @@ func (a *app) shortcutRow(feature string, i int, h *settings.Hotkey, problems []
 					ui.Text(trig).Style(style.FontSize(px(t, fsMicro)), style.TextColor(k.Text2), style.SingleLine(true), style.Ellipsis("…"), style.MinWidth(0))
 				})
 				ui.Row().Style(style.Width(px(t, shortcutMarksW)), style.NoShrink(true), style.Gap(px(t, sp2)), style.Justify(style.End)).Children(func() {
-					if h != nil && hotkey.NeedsTap(*h) {
-						col := k.Text3
-						if !a.hotkeys.Installed {
-							col = k.Warning
-						}
-						iconMark(icons.Accessibility, col, i18n.T("Works only while VoxtMini may use Accessibility."))
+					if h != nil {
+						a.shortcutMark(*h)
 					}
 					if len(problems) > 0 {
 						iconMark(icons.DangerTriangle, k.Warning, strings.Join(problems, "\n"))
@@ -140,7 +129,7 @@ func (a *app) shortcutRow(feature string, i int, h *settings.Hotkey, problems []
 			})
 			if len(problems) > 0 {
 				ui.Column().Style(style.Padding(0, 0, 0, px(t, 16+sp2)), style.Gap(px(t, 2))).Children(func() {
-					problemLines(problems) // feature_keys.go
+					problemLines(problems) // feature_keys_view.go
 				})
 			}
 		})
@@ -156,8 +145,9 @@ func (a *app) shortcutRow(feature string, i int, h *settings.Hotkey, problems []
 func (a *app) presetRow(key string) {
 	c := ui.Current()
 	t := curTheme(c)
-	opts, ids := presetOptions(hotkey.PresetOf(a.prefs.Features))
-	a.presetSel = uitext.PresetText(hotkey.PresetOf(a.prefs.Features))
+	cur := hotkey.PresetOf(a.prefs.Features)
+	opts, ids := presetOptions(cur)
+	a.presetSel = uitext.PresetText(cur)
 	help := i18n.T("Replaces the three features' shortcuts. Mouse middle: click to transcribe, double-click to rewrite.")
 	settingRow(key, i18n.T("Preset"), help, func() {
 		sig := bindSig(a, &a.presetSel)
@@ -189,4 +179,27 @@ func (a *app) choosePreset(id string) {
 		return
 	}
 	a.updateSettings(func(s *settings.Settings) { hotkey.ApplyPreset(&s.Features, id) })
+}
+
+func (a *app) shortcutNotice(p string) {
+	if !a.hotkeys.Installed {
+		notice(p+"-no-tap", noticeWarn,
+			i18n.T("Without Accessibility, only plain key combos work."),
+			i18n.T("fn, a single modifier, mouse buttons, double taps and long presses need Accessibility; ⌃⌥⇧⌘ with a key works without it."), func() {
+				ui.Button(i18n.T("Open Permissions")).Key(p + "-open-perms").OnClick(func() {
+					a.navigate("/settings/permissions")
+				})
+			}, nil)
+	}
+}
+
+func (a *app) shortcutMark(h settings.Hotkey) {
+	if hotkey.NeedsTap(h) {
+		k := tok(curTheme(ui.Current()))
+		col := k.Text3
+		if !a.hotkeys.Installed {
+			col = k.Warning
+		}
+		iconMark(icons.Accessibility, col, i18n.T("Works only while VoxtMini may use Accessibility."))
+	}
 }

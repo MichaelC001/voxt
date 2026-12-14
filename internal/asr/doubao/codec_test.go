@@ -138,3 +138,6 @@ func FuzzDecode(f *testing.F) {
 		}
 	})
 }
+
+// Encode builds a single wire frame outside a stream.
+func Encode(f Frame) ([]byte, error) { return new(encoder).encode(f) }

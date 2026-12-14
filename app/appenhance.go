@@ -75,23 +75,11 @@ func cloneRules(r appctx.Rules) appctx.Rules {
 	return out
 }
 
-// urlRead is what the last read of a browser's address at a shortcut
-// told: whether it gave one, and when.
-type urlRead struct {
-	ok  bool
-	err string
-	at  time.Time
-}
-
 // aePreview is the App enhancement page's preview: an address read of
 // the app in front (or the last app before VoxtMini).
 type aePreview struct {
-	app     proto.App
+	appctx.Context
 	reading bool
-	read    bool // a read finished for app
-	url     string
-	err     string
-	seq     int
 }
 
 // appEnhanceState is App enhancement's state.
@@ -102,9 +90,9 @@ type appEnhanceState struct {
 	// lastOther is the last app in front that is not VoxtMini: the
 	// preview's app while VoxtMini's window is in front.
 	lastOther proto.App
-	// urlReads are the last address read of each browser at a shortcut.
-	urlReads  map[string]urlRead
-	aePrev    aePreview
+	// urlReads records whether each browser gave an address at the last shortcut.
+	urlReads  map[string]bool
+	aePrev    *aePreview
 	aeSaveSeq int
 	aePage    aePageState // appenhance_page.go
 	// treesSent is the app.configure last sent (its bundle ids), so the
@@ -115,7 +103,8 @@ type appEnhanceState struct {
 // openAppEnhancement reads the groups (once, while the app starts).
 func (a *app) openAppEnhancement() {
 	a.aeBook = &ruleBook{}
-	a.urlReads = map[string]urlRead{}
+	a.aePrev = &aePreview{}
+	a.urlReads = map[string]bool{}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	data, ok, err := a.lib.store.Documents().Get(ctx, appctx.Key)
@@ -163,23 +152,16 @@ func (a *app) setRules(r appctx.Rules) {
 	})
 }
 
-// sceneConfig is app enhancement for the session manager: the rule book,
-// the settings' switch and browsers, and browser.url through the helper.
+// sceneConfig supplies the live groups and browser.url through the helper.
+// The switch and custom browsers come from the session's settings snapshot.
 func (a *app) sceneConfig() *session.SceneConfig {
-	book, st, sup := a.aeBook, a.settings, a.host.sup
+	sup := a.host.sup
 	return &session.SceneConfig{
-		Rules: func() (appctx.Rules, bool) { return book.get(), st.Get().AppEnhancement.Enabled },
-		IsBrowser: func(id string) bool {
-			return appctx.IsBrowser(id, st.Get().AppEnhancement.Browsers)
-		},
+		Rules: a.aeBook.get,
 		URL: func(ctx context.Context, app proto.App) (string, error) {
 			res, err := readURL(ctx, sup, app)
-			read := urlRead{ok: err == nil && res.URL != "", err: res.Error, at: time.Now()}
-			if err != nil {
-				read.err = err.Error()
-			}
-			id := app.BundleID
-			a.post(func() { a.urlReads[id] = read })
+			ok := err == nil && res.URL != ""
+			a.post(func() { a.urlReads[app.BundleID] = ok })
 			if err == nil && res.URL == "" && res.Error != "" {
 				err = errors.New(res.Error)
 			}
@@ -206,6 +188,10 @@ func readURL(ctx context.Context, sup interface {
 // enhancement is on, so browser.url finds the tab's web area; none while
 // it is off (a tree costs the browser memory and time).
 func (a *app) syncTrees() {
+	// A custom browser may have been added or removed, or the helper restarted.
+	if a.currentPage() == "app-enhancement" {
+		a.refreshPreview(a.treesSent == "")
+	}
 	if !a.helperReady() {
 		a.treesSent = ""
 		return
@@ -243,7 +229,6 @@ func (a *app) frontChanged(front proto.App) {
 	if a.currentPage() == "app-enhancement" {
 		a.refreshPreview(false)
 	}
-	a.bump()
 }
 
 // previewApp is the app the preview shows: the app in front, or the last
@@ -259,41 +244,27 @@ func (a *app) previewApp() proto.App {
 // it was read already (force: again).
 func (a *app) refreshPreview(force bool) {
 	app := a.previewApp()
-	p := &a.aePrev
-	if !force && p.app == app && (p.read || p.reading) {
+	browser := appctx.IsBrowser(app.BundleID, a.prefs.AppEnhancement.Browsers)
+	if !force && a.aePrev.App == app && a.aePrev.Browser == browser {
 		return
 	}
-	p.seq++
-	*p = aePreview{app: app, seq: p.seq}
-	if app.BundleID == "" || !appctx.IsBrowser(app.BundleID, a.prefs.AppEnhancement.Browsers) || !a.helperReady() {
-		p.read = true
-		a.bump()
-		return
-	}
-	p.reading = true
+	// Each callback owns its preview. A late reply can only update the
+	// old one, even when Read again asked about the very same app.
+	p := &aePreview{Context: appctx.Context{App: app, Browser: browser}, reading: browser && a.helperReady()}
+	a.aePrev = p
 	a.bump()
-	seq := p.seq
+	if !p.reading {
+		return
+	}
 	helperCall(a, proto.MethodBrowserURL, proto.BrowserURLParams{BundleID: app.BundleID, PID: app.PID}, 2*time.Second,
-		func(res proto.BrowserURLResult, err error) {
-			if a.aePrev.seq != seq {
-				return
-			}
-			a.aePrev.reading, a.aePrev.read = false, true
-			a.aePrev.url, a.aePrev.err = res.URL, res.Error
-			if err != nil {
-				a.aePrev.err = err.Error()
-			}
+		func(res proto.BrowserURLResult, _ error) {
+			p.reading, p.URL = false, res.URL
 		})
 }
 
 // previewMatch is the group the preview app falls in, for Transcribe.
 func (a *app) previewMatch() appctx.Match {
-	app := a.previewApp()
-	in := appctx.Context{App: app, Browser: appctx.IsBrowser(app.BundleID, a.prefs.AppEnhancement.Browsers)}
-	if in.Browser && a.aePrev.app == app {
-		in.URL = a.aePrev.url
-	}
-	return appctx.Resolve(a.aeRules, in, appctx.Transcribe)
+	return appctx.Resolve(a.aeRules, a.aePrev.Context, appctx.Transcribe)
 }
 
 // newGroupID makes a group's id.

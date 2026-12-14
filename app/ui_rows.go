@@ -8,12 +8,60 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/hehehai/VoxtMini/internal/icons"
+	"github.com/hehehai/VoxtMini/internal/settings"
 )
 
 // settingRow is a setting: its name, a ⓘ telling what it does (desc, ""
 // for none) and its control on the right (formRow in ui_layout.go).
 func settingRow(key, title, desc string, control func()) {
 	formRow(key, title, desc, control)
+}
+
+// These rows return the control for Disabled and handlers. MyGo runs
+// chained OnChange handlers in order: the form field is updated first.
+func buttonRow(key, title, desc, action string) ui.Element {
+	var button ui.Element
+	settingRow(key, title, desc, func() {
+		button = ui.Button(action).Key(key)
+	})
+	return button
+}
+
+func (a *app) segmentRow(key, title, desc string, field *int, labels ...string) ui.Element {
+	var control ui.Element
+	settingRow(key, title, desc, func() {
+		sig := bindSig(a, field)
+		control = ui.Segmented(sig, labels...).Key(key + "-seg").Label(title).OnChange(func() {
+			*field = sig.Peek()
+		})
+	})
+	return control
+}
+
+func (a *app) switchRow(key, title, desc string, field *bool, set func(*settings.Settings, bool)) ui.Element {
+	var control ui.Element
+	settingRow(key, title, desc, func() {
+		control = a.settingSwitch(field, set).Key(key + "-switch").Label(title)
+	})
+	return control
+}
+
+func (a *app) settingSwitch(field *bool, set func(*settings.Settings, bool)) ui.Element {
+	return a.settingToggle(ui.Switch, field, set)
+}
+
+// Both switches and checkboxes update the form immediately. A nil set
+// edits only the form, e.g. until the dialog is saved. Keep set free of UI
+// state: updateSettings also runs it in the background with the captured value.
+func (a *app) settingToggle(widget func(*ui.Signal[bool], string) ui.Element, field *bool, set func(*settings.Settings, bool)) ui.Element {
+	sig := bindSig(a, field)
+	return widget(sig, "").OnChange(func() {
+		on := sig.Peek()
+		*field = on
+		if set != nil {
+			a.updateSettings(func(s *settings.Settings) { set(s, on) })
+		}
+	})
 }
 
 // settingRowNote is a setting whose description is a state to read at

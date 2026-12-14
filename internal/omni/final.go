@@ -8,9 +8,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"mime/multipart"
 	"net/http"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -35,6 +35,7 @@ type finalRequest struct {
 	maxTokens   int
 	layout      string
 	temperature float64
+	session     string // realtime_session for the first and only live Final request
 }
 
 // finalResult is a request's answer.
@@ -45,33 +46,74 @@ type finalResult struct {
 	length   bool   // the budget ended it
 }
 
-// body is the request's multipart form: the family's fields (servers.go)
-// and the audio as a WAV file.
-func (r finalRequest) body(model string) (*bytes.Buffer, string) {
-	var b bytes.Buffer
-	w := multipart.NewWriter(&b)
-	for _, f := range r.fields(model) {
-		_ = w.WriteField(f[0], f[1])
+// audioUpload borrows the PCM for the duration of the call. HTTP may
+// still be writing the original body or a replay after Do returns (an
+// early response or cancellation). Lock only while copying into HTTP's
+// buffer, never over network I/O, so release needn't wait for the server.
+type audioUpload struct {
+	head, tail []byte
+	mu         sync.Mutex
+	pcm        *bytes.Reader
+}
+
+func (u *audioUpload) ReadAt(p []byte, off int64) (int, error) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.pcm == nil {
+		return 0, io.ErrClosedPipe
 	}
-	fw, _ := w.CreateFormFile("file", "audio.wav")
-	_, _ = fw.Write(asr.WAV(r.pcm, sampleRate))
-	_ = w.Close()
-	return &b, w.FormDataContentType()
+	return u.pcm.ReadAt(p, off)
+}
+
+func (u *audioUpload) open() (io.ReadCloser, error) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.pcm == nil {
+		return nil, io.ErrClosedPipe
+	}
+	pcm := io.NewSectionReader(u, 0, u.pcm.Size())
+	return io.NopCloser(io.MultiReader(bytes.NewReader(u.head), pcm, bytes.NewReader(u.tail))), nil
+}
+
+func (u *audioUpload) release() {
+	u.mu.Lock()
+	u.pcm = nil
+	u.mu.Unlock()
+}
+
+// audioRequest places the server's fields before the WAV file. The caller
+// must defer release before sending the request.
+func (ep endpoint) audioRequest(ctx context.Context, path string, pcm []byte, fields [][2]string) (*http.Request, func(), error) {
+	audio := asr.FileRequest{Audio: pcm, Format: "pcm", SampleRate: sampleRate}
+	head, tail, ctype := audio.MultipartParts("audio.wav", "application/octet-stream", fields, nil)
+	u := &audioUpload{head: head, tail: tail, pcm: bytes.NewReader(pcm)}
+	body, _ := u.open() // not released yet
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, ep.base()+path, body)
+	if err != nil {
+		return nil, nil, err
+	}
+	req.ContentLength = int64(len(head) + len(pcm) + len(tail))
+	req.GetBody = u.open
+	req.Header = ep.header()
+	req.Header.Set("Content-Type", ctype)
+	return req, u.release, nil
 }
 
 // transcribe sends one request on l's server and reads its event stream.
 // A stream silent for stall (the server's heartbeat is every 250 ms) has
 // hung the server: it is killed.
 func transcribe(ctx context.Context, l *lease, r finalRequest, stall time.Duration) (finalResult, error) {
-	body, ctype := r.body(l.endpoint().model)
+	ep := l.endpoint()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, l.endpoint().base()+"/v1/audio/transcriptions", body)
+	req, release, err := ep.audioRequest(ctx, "/v1/audio/transcriptions", r.pcm, r.fields(ep.model))
 	if err != nil {
 		return finalResult{}, &asr.Error{Kind: asr.KindProtocol, Provider: Provider, Err: err}
 	}
-	req.Header = l.endpoint().header()
-	req.Header.Set("Content-Type", ctype)
+	defer release()
+	if r.session != "" {
+		req.GetBody = nil // do not replay a one-shot token on redirect or retry
+	}
 	var stalled atomic.Bool
 	watch := time.AfterFunc(stall, func() { stalled.Store(true); cancel() })
 	defer watch.Stop()
@@ -83,6 +125,10 @@ func transcribe(ctx context.Context, l *lease, r finalRequest, stall time.Durati
 	if resp.StatusCode != http.StatusOK {
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		code, msg := asr.ErrorBody(raw)
+		if r.session != "" { // the error may echo multipart fields
+			code = strings.ReplaceAll(code, r.session, "[redacted]")
+			msg = strings.ReplaceAll(msg, r.session, "[redacted]")
+		}
 		e := asr.HTTPError(Provider, resp.StatusCode, code, msg)
 		if resp.StatusCode == http.StatusBadRequest {
 			e.Kind = asr.KindProtocol
@@ -95,11 +141,8 @@ func transcribe(ctx context.Context, l *lease, r finalRequest, stall time.Durati
 		watch.Reset(stall)
 		line, err := rd.ReadString('\n')
 		if err != nil {
-			if done != nil && errors.Is(err, io.EOF) {
-				return *done, nil
-			}
 			if errors.Is(err, io.EOF) {
-				return finalResult{}, &asr.Error{Kind: asr.KindServer, Provider: Provider, Detail: "the transcription ended before its result", Retryable: true}
+				break
 			}
 			return finalResult{}, stallOr(ctx, l, stalled.Load(), err)
 		}
@@ -109,10 +152,7 @@ func transcribe(ctx context.Context, l *lease, r finalRequest, stall time.Durati
 		}
 		payload = strings.TrimSpace(payload)
 		if payload == "[DONE]" {
-			if done == nil {
-				return finalResult{}, &asr.Error{Kind: asr.KindServer, Provider: Provider, Detail: "the transcription ended before its result", Retryable: true}
-			}
-			return *done, nil
+			break
 		}
 		res, err := parseEvent(payload)
 		if err != nil {
@@ -122,6 +162,10 @@ func transcribe(ctx context.Context, l *lease, r finalRequest, stall time.Durati
 			done = res
 		}
 	}
+	if done == nil {
+		return finalResult{}, &asr.Error{Kind: asr.KindServer, Provider: Provider, Detail: "the transcription ended before its result", Retryable: true}
+	}
+	return *done, nil
 }
 
 // parseEvent reads one server-sent event: the result for

@@ -49,58 +49,21 @@ func (a *app) generalSettings() {
 	a.otherLanguagesRow()
 
 	sectionTitle(i18n.T("Output"))
-	settingRow("keep-result", i18n.T("Keep the result on the clipboard"), i18n.T("Off: the clipboard gets back what it held before."), func() {
-		sig := bindSig(a, &a.settingsForm.keepResult)
-		ui.Switch(sig, "").Key("keep-result-switch").Label(i18n.T("Keep the result on the clipboard")).OnChange(func() {
-			on := sig.Peek()
-			a.settingsForm.keepResult = on
-			a.updateSettings(func(s *settings.Settings) { s.General.RestoreClipboard = !on })
-		})
-	})
+	a.switchRow("keep-result", i18n.T("Keep the result on the clipboard"), i18n.T("Off: the clipboard gets back what it held before."),
+		&a.settingsForm.keepResult, func(s *settings.Settings, on bool) { s.General.RestoreClipboard = !on })
 
 	sectionTitle(i18n.T("Menu bar, Dock and login"))
-	g := a.prefs.General
-	// One of the two icons stays on (settings.normalize): the other's
-	// switch is locked on, with a note saying why.
-	menuNote, dockNote := "", ""
-	if !g.ShowInDock {
-		menuNote = i18n.T("Required while the Dock icon is off.")
+	a.switchRow("menu-bar", i18n.T("Show in the menu bar"), "",
+		&a.settingsForm.menuBar, func(s *settings.Settings, on bool) { s.General.MenuBar = on })
+	a.switchRow("show-in-dock", i18n.T("Show icon in Dock"), i18n.T("Off: VoxtMini also stays out of ⌘Tab."),
+		&a.settingsForm.showInDock, func(s *settings.Settings, on bool) { s.General.ShowInDock = on })
+	a.switchRow("close-to-tray", i18n.T("Keep running when the window closes"), "",
+		&a.settingsForm.closeToTray, func(s *settings.Settings, on bool) { s.General.CloseToTray = on })
+	if g := a.prefs.General; !g.MenuBar && !g.ShowInDock && g.CloseToTray {
+		caption(i18n.T("Reopen VoxtMini from Finder or Spotlight."))
 	}
-	if !g.MenuBar {
-		dockNote = i18n.T("Required while the menu bar icon is off.")
-	}
-	settingRowNote("menu-bar", i18n.T("Show in the menu bar"), menuNote, func() {
-		sig := bindSig(a, &a.settingsForm.menuBar)
-		ui.Switch(sig, "").Key("menu-bar-switch").Label(i18n.T("Show in the menu bar")).Disabled(!g.ShowInDock).OnChange(func() {
-			on := sig.Peek()
-			a.settingsForm.menuBar = on
-			a.updateSettings(func(s *settings.Settings) { s.General.MenuBar = on })
-		})
-	})
-	settingRow("close-to-tray", i18n.T("Keep running when the window closes"), "", func() {
-		sig := bindSig(a, &a.settingsForm.closeToTray)
-		ui.Switch(sig, "").Key("close-to-tray-switch").Label(i18n.T("Keep running when the window closes")).Disabled(!g.MenuBar && !g.ShowInDock).OnChange(func() {
-			on := sig.Peek()
-			a.settingsForm.closeToTray = on
-			a.updateSettings(func(s *settings.Settings) { s.General.CloseToTray = on })
-		})
-	})
-	settingRowNoteTip("show-in-dock", i18n.T("Show icon in Dock"), i18n.T("Off: the icon shows only while the window is open."), dockNote, func() {
-		sig := bindSig(a, &a.settingsForm.showInDock)
-		ui.Switch(sig, "").Key("show-in-dock-switch").Label(i18n.T("Show icon in Dock")).Disabled(!g.MenuBar).OnChange(func() {
-			on := sig.Peek()
-			a.settingsForm.showInDock = on
-			a.updateSettings(func(s *settings.Settings) { s.General.ShowInDock = on })
-		})
-	})
-	settingRow("open-at-login", i18n.T("Open at login"), "", func() {
-		sig := bindSig(a, &a.settingsForm.openAtLogin)
-		ui.Switch(sig, "").Key("open-at-login-switch").Label(i18n.T("Open at login")).OnChange(func() {
-			on := sig.Peek()
-			a.settingsForm.openAtLogin = on
-			a.updateSettings(func(s *settings.Settings) { s.General.LaunchAtLogin = on })
-		})
-	})
+	a.switchRow("open-at-login", i18n.T("Open at login"), "",
+		&a.settingsForm.openAtLogin, func(s *settings.Settings, on bool) { s.General.LaunchAtLogin = on })
 
 	sectionTitle(i18n.T("Getting started"))
 	a.onboardingRow() // onboarding.go
@@ -153,6 +116,7 @@ func (a *app) otherLanguagesRow() {
 			return
 		}
 		dropButton(icons.Add, i18n.T("Add a language")).Style(style.NoShrink(true)).Menu(func(m *ui.Menu) {
+			m.Style(a.popupMotion())
 			for _, code := range left {
 				m.Item(uitext.LangLabel(code)).OnClick(func() {
 					a.updateSettings(func(s *settings.Settings) {

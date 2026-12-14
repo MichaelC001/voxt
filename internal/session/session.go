@@ -198,6 +198,7 @@ type Snapshot struct {
 	// (Delivery says why it was not inserted). While the model writes,
 	// Card says the answer streams into the card.
 	Inserted bool
+	Copied   bool // an explicit clipboard-only request succeeded
 	Card     bool
 	Delivery deliver.Reason
 	// InsertedInto is the app the result was pasted into: Target, or the
@@ -276,10 +277,17 @@ type Services struct {
 	VAD vad.Model
 }
 
-// Resolver opens the models a session of kind uses with settings s; it
+// ModelNeeds distinguishes a recording (including a retry from audio)
+// from text already in hand (a selection to translate or a card retry).
+type ModelNeeds struct {
+	Kind   Kind
+	Speech bool // open speech recognition and its VAD
+}
+
+// Resolver opens only the models needed with settings s; it
 // may block (it may start a runtime). A model that is not ready is nil
 // in Services (an error wrapping ErrNoASR works too).
-type Resolver func(ctx context.Context, kind Kind, s settings.Settings) (Services, error)
+type Resolver func(ctx context.Context, needs ModelNeeds, s settings.Settings) (Services, error)
 
 // ErrNoASR: no speech model is ready.
 var ErrNoASR = errors.New("session: no speech model is ready")
@@ -321,8 +329,8 @@ type Config struct {
 	Self     int
 	Activate func(pid int) bool
 	// OnChange gets every snapshot, on the session's goroutines; it must
-	// not block (post it to the UI). Snapshots may arrive out of order:
-	// keep the highest Rev.
+	// not block (post it to the UI). Calls are serialized in revision order;
+	// do not start another session synchronously from this callback.
 	OnChange func(Snapshot)
 	// Log writes a line about a session: never its text unless the
 	// settings allow it (Privacy.LogText).

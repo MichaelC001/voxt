@@ -53,6 +53,8 @@ const (
 	ModeError = "error"
 	// ModeVADError fails the voice activity endpoints.
 	ModeVADError = "vad-error"
+	// ModeProbeFail fails auth probes without a flag diagnostic.
+	ModeProbeFail = "probe-fail"
 )
 
 // Opts are a fake's options.
@@ -73,10 +75,15 @@ type Opts struct {
 	// Echo: a Final with a prompt ends with the prompt's lines, as
 	// Qwen3-ASR echoes its context on silence ("text。A，B。").
 	Echo bool
+	// RealtimeSession is the optional handoff token in the realtime ack.
+	// The log records a match or mismatch, never the token.
+	RealtimeSession string
 	// Older is a server from before --cache-limit-mb: it refuses the flag
 	// as an unknown argument (a newer one only refuses a value below -1),
 	// and --auth-token-fd too.
 	Older bool
+	// NoCache refuses only --cache-limit-mb, not --auth-token-fd.
+	NoCache bool
 	// NoToken is a server from before --auth-token-fd (it knows
 	// --cache-limit-mb): it refuses the flag as an unknown argument and
 	// serves requests without a token.
@@ -93,8 +100,10 @@ func Env(o Opts) []string {
 	v.Set("load", o.Load.String())
 	v.Set("failfrom", strconv.Itoa(o.FailFrom))
 	v.Set("older", strconv.FormatBool(o.Older))
+	v.Set("nocache", strconv.FormatBool(o.NoCache))
 	v.Set("notoken", strconv.FormatBool(o.NoToken))
 	v.Set("echo", strconv.FormatBool(o.Echo))
+	v.Set("session", o.RealtimeSession)
 	return []string{EnvFake + "=" + v.Encode()}
 }
 
@@ -108,8 +117,10 @@ func opts() Opts {
 	o.Load, _ = time.ParseDuration(v.Get("load"))
 	o.FailFrom, _ = strconv.Atoi(v.Get("failfrom"))
 	o.Older, _ = strconv.ParseBool(v.Get("older"))
+	o.NoCache, _ = strconv.ParseBool(v.Get("nocache"))
 	o.NoToken, _ = strconv.ParseBool(v.Get("notoken"))
 	o.Echo, _ = strconv.ParseBool(v.Get("echo"))
+	o.RealtimeSession = v.Get("session")
 	if o.Text == "" {
 		o.Text = "fake transcript"
 	}
@@ -121,7 +132,7 @@ func opts() Opts {
 
 // Record is one line of the log.
 type Record struct {
-	Event string   `json:"event"` // launch, final, live, vad-timestamps, vad-stream, shutdown
+	Event string   `json:"event"` // probe, launch, final, live, vad-timestamps, vad-stream, shutdown
 	Args  []string `json:"args,omitempty"`
 	// Binary is the name the server ran as (a launch: qwen3_asr_server,
 	// whisper_server; the test binary's own for a runtime pointed at it).

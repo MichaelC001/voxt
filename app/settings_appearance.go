@@ -43,34 +43,20 @@ func (a *app) sidebarRow() {
 }
 
 func (a *app) appearanceSettings() {
-	settingRow("theme", i18n.T("Theme"), "", func() {
-		sig := bindSig(a, &a.theme)
-		ui.Segmented(sig, i18n.T("System"), i18n.T("Light"), i18n.T("Dark")).Key("theme-seg").Label(i18n.T("Theme")).OnChange(func() {
-			a.theme = sig.Peek()
-			theme := settings.Themes[a.theme]
-			a.updateSettings(func(s *settings.Settings) { s.Appearance.Theme = theme })
-		})
+	a.segmentRow("theme", i18n.T("Theme"), "", &a.theme, i18n.T("System"), i18n.T("Light"), i18n.T("Dark")).OnChange(func() {
+		theme := settings.Themes[a.theme]
+		a.updateSettings(func(s *settings.Settings) { s.Appearance.Theme = theme })
 	})
-	settingRow("scale", i18n.T("Interface size"), "", func() {
-		sig := bindSig(a, &a.scale)
-		ui.Segmented(sig, scaleLabels...).Key("scale-seg").Label(i18n.T("Interface size")).OnChange(func() {
-			a.scale = sig.Peek()
-			scale := settings.Scales[a.scale]
-			a.updateSettings(func(s *settings.Settings) { s.Appearance.Scale = scale })
-		})
+	a.segmentRow("scale", i18n.T("Interface size"), "", &a.scale, scaleLabels...).OnChange(func() {
+		scale := settings.Scales[a.scale]
+		a.updateSettings(func(s *settings.Settings) { s.Appearance.Scale = scale })
 	})
 	// Less used: the sidebar's layout, motion.
 	f := &a.settingsForm
 	sum := summary(i18n.T("%s: %s", i18n.T("Sidebar"), sidebarLabels()[min(max(f.sidebar, 0), 2)]), onOff(i18n.T("Reduce motion"), a.reduceMotion))
 	advanced(bindSig(a, &f.appearanceAdvanced), sum, func() {
 		a.sidebarRow() // settings_appearance.go
-		settingRow("motion", i18n.T("Reduce motion"), i18n.T("Also on while the system's Reduce motion is on."), func() {
-			sig := bindSig(a, &a.reduceMotion)
-			ui.Switch(sig, "").Key("motion-switch").Label(i18n.T("Reduce motion")).OnChange(func() {
-				on := sig.Peek()
-				a.reduceMotion = on
-				a.updateSettings(func(s *settings.Settings) { s.Appearance.ReduceMotion = on })
-			})
-		})
+		a.switchRow("motion", i18n.T("Reduce motion"), i18n.T("Also on while the system's Reduce motion is on."),
+			&a.reduceMotion, func(s *settings.Settings, on bool) { s.Appearance.ReduceMotion = on })
 	}).Key("appearance-advanced")
 }

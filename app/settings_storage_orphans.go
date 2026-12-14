@@ -121,7 +121,7 @@ func (a *app) orphanDialog() {
 	t := curTheme(c)
 	refs, bytes := a.pickedOrphans()
 	openSig := bindSig(a, &a.orphanOpen)
-	dialogFrame("st-orphans-dlg", openSig, i18n.T("Clean up models"), "", 480, func() {
+	a.dialogFrame("st-orphans-dlg", openSig, i18n.T("Clean up models"), "", 480, func() {
 		for _, o := range a.stReport.orphans {
 			o := o
 			pickSig := ui.NewSignal(a.orphanPick[o.Ref])
@@ -139,11 +139,7 @@ func (a *app) orphanDialog() {
 		}
 	}, func() {
 		ui.Spacer()
-		ui.Button(i18n.T("Cancel")).Key("st-orphans-cancel").AutoFocus().OnClick(func() {
-			a.orphanOpen = false
-			openSig.Set(false)
-			a.bump()
-		})
+		ui.Button(i18n.T("Cancel")).Key("st-orphans-cancel").AutoFocus().OnClick(a.dismissDialog(&a.orphanOpen))
 		label := i18n.T("Delete")
 		if len(refs) > 0 {
 			label = i18n.T("Delete (%s)", uitext.HumanBytes(bytes))

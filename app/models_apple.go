@@ -66,7 +66,7 @@ func (a *app) appleCard(id string) {
 	if hidden {
 		el.Style(s.Opacity(0.6))
 	}
-	el.ContextMenu(func(mn *ui.Menu) { a.appleMenu(mn, id) })
+	el.ContextMenu(a.popupMenu(func(mn *ui.Menu) { a.appleMenu(mn, id) }))
 	el.Children(func() {
 		ui.Row().Style(s.Gap(px(t, sp3)), s.Align(s.Start)).Children(func() {
 			ui.Icon(ic.Linear).Style(s.Width(px(t, 20)), s.Height(px(t, 20)), s.TextColor(k.Text2), s.NoShrink(true), s.Margin(px(t, 1), 0, 0, 0))
@@ -95,7 +95,7 @@ func (a *app) appleCard(id string) {
 				if id == apple.SpeechID {
 					a.appleSpeechActions()
 				}
-				moreMenu(i18n.T("More actions for %s", name), func(mn *ui.Menu) { a.appleMenu(mn, id) }).Key("more")
+				a.moreMenu(i18n.T("More actions for %s", name), func(mn *ui.Menu) { a.appleMenu(mn, id) }).Key("more")
 			})
 		})
 		if id == apple.SpeechID {

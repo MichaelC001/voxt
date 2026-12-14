@@ -95,13 +95,13 @@ func main() {
 		return
 	}
 	h := newHelperHost(resources, logDir)         // helperlink.go
-	a := newApp(lib, h)                           // app.go
+	a := newAppWithLogs(lib, h, logDir)           // app.go
 	a.dataHome = home                             // settings_storage.go
 	a.cacheDir = cacheDir                         // integrations_link.go
 	a.resourcesDir = resources                    // integrations_link.go
 	a.openIcons(cacheDir)                         // appicons.go
 	a.muteJournal = outputJournal(home, cacheDir) // mute_link.go
-	a.connectShell(logDir, crash)                 // shell.go
+	a.connectShell(crash)                         // shell.go
 	a.tellRenamed(renamed)                        // identity.go: what moved from the old folders
 	a.tellCrash(crash)                            // crash_report.go: the last run crashed
 	logIgnoredOverrides()                         // dev_overrides.go
@@ -116,14 +116,14 @@ func main() {
 	a.upd, a.bundleStale = pluginUpdates{}, h.stale
 	a.connectUpdates() // updates.go
 	a.startFamily()    // family.go: the manifest, the other ActNow apps, the first start's migration
-	a.startDock()      // dock.go: in the Dock or in the menu bar only, from the start
+	a.startDock()      // dock.go: set the policy before the event loop starts
 
 	mygo.App.WhenReady(func() {
 		a.openWindow()         // shell.go
 		a.connectFeedback()    // feedback.go: Settings → Feedback, the outbox sent
 		a.applyBeta()          // updates.go: betas or not, before the first check
 		a.startHelper()        // helperlink.go
-		a.openTray()           // tray.go: the menu bar icon, close to the menu bar
+		a.openTray()           // tray.go: the menu bar icon
 		a.connectWindowLife()  // tray.go
 		a.watchBundle()        // updates.go: an update installed while it runs
 		a.expireRecordings()   // history_retry.go: recordings kept for a retry, past their time

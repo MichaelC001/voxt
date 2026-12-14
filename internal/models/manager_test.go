@@ -261,6 +261,27 @@ func TestWaitingFor(t *testing.T) {
 	}
 }
 
+// With no candidate repo there is no reason to survey other apps' claims.
+// As soon as one appears the next refresh must check ownership as usual.
+func TestRefreshEmptyLibrary(t *testing.T) {
+	e := newEnv(t, testCatalog(), Options{})
+	scans := 0
+	e.m.Store().Apps = func() map[string]fammodels.AppState {
+		scans++
+		return e.fx.Apps
+	}
+	e.m.Refresh()
+	if got := e.m.Survey("llm"); len(got) != 0 || scans != 0 {
+		t.Fatalf("empty library: found %v, surveyed apps %d times", got, scans)
+	}
+	e.fx.Install(repoLLM)
+	e.claim(t, dicta, repoLLM)
+	e.m.Refresh()
+	if s := e.m.Status("llm"); !s.OnDisk || s.Installed || !slices.Equal(s.Users, []string{"Dicta"}) {
+		t.Fatalf("after Dicta installed the model: %+v", s)
+	}
+}
+
 // TestElsewhere: a download another app runs shows on the model while
 // VoxtMini does not download it.
 func TestElsewhere(t *testing.T) {
@@ -291,6 +312,16 @@ func TestAccept(t *testing.T) {
 	e.m.Refresh()
 	if s := e.m.Status("llm"); !s.Installed || s.Revision != old.Ref.Revision || e.m.Dir("llm") != fammodels.SnapshotDir(e.fx.Hub, old.Ref) {
 		t.Fatalf("%+v %s", s, e.m.Dir("llm"))
+	}
+	// Both installed: offer only the pinned one, with its own users.
+	e.claim(t, dicta, old)
+	e.fx.Install(repoLLM)
+	e.m.Refresh()
+	if s := e.m.Status("llm"); !s.Installed || s.Revision != repoLLM.Ref.Revision || len(s.Users) != 0 {
+		t.Errorf("pinned: %+v", s)
+	}
+	if got := e.m.Survey("llm"); len(got) != 1 || got[0].Bytes != repoLLM.Size() || len(got[0].By) != 0 {
+		t.Errorf("survey: %+v", got)
 	}
 }
 
@@ -412,5 +443,26 @@ func TestDeletedBy(t *testing.T) {
 	e.m.Refresh()
 	if s := e.m.Status("llm"); s.DeletedBy != dicta {
 		t.Errorf("forgot who deleted it: %+v", s)
+	}
+}
+
+// A real import needs its statuses before the first-run migration; a
+// repeat with no refs to handle must not trigger another catalog refresh.
+func TestImportRefresh(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	changes := 0
+	e := newEnv(t, testCatalog(), Options{OnChange: func() { changes++ }})
+	source := *e.fx
+	source.Hub = source.Legacy
+	source.Install(repoSpeech)
+	e.fx.Install(repoVAD) // already in the destination
+	for _, want := range []int{1, 0} {
+		n, _, err := e.m.Import(ctxT(t), false)
+		if err != nil || n != want {
+			t.Fatalf("import: got %d, %v; want %d", n, err, want)
+		}
+		if changes != 1 || !e.m.Installed("asr") || !e.m.Installed("vad") {
+			t.Fatalf("changes %d, statuses: %+v %+v", changes, e.m.Status("asr"), e.m.Status("vad"))
+		}
 	}
 }

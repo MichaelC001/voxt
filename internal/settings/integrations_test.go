@@ -38,3 +38,29 @@ func TestIntegrationsDefaultsAndRoundTrip(t *testing.T) {
 		t.Fatalf("Trigger round-trip: %+v", got.Trigger)
 	}
 }
+
+func TestIntegrationSettingsSnapshots(t *testing.T) {
+	st := NewMemory()
+	if err := st.Update(t.Context(), func(s *Settings) {
+		s.MCP.Clients = []MCPClient{{Key: "client"}}
+		s.Trigger.AllowURL = new(false)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	before := st.Get()
+	if err := st.Update(t.Context(), func(s *Settings) {
+		s.MCP.Clients[0].AlwaysModels = true
+		*s.Trigger.AllowURL = true
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if before.MCP.Clients[0].AlwaysModels || before.Trigger.AllowURLOn() {
+		t.Fatal("update modified an earlier settings snapshot")
+	}
+	view := st.Get()
+	view.MCP.Clients[0].AlwaysModels = false
+	*view.Trigger.AllowURL = false
+	if got := st.Get(); !got.MCP.Clients[0].AlwaysModels || !got.Trigger.AllowURLOn() {
+		t.Fatal("editing a snapshot modified saved settings")
+	}
+}

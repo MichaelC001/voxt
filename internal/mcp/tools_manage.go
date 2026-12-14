@@ -3,6 +3,7 @@ package mcp
 // Data management tools (require Policy.AllowManage + gate confirmation).
 
 import (
+	"context"
 	"fmt"
 	"strings"
 )
@@ -14,17 +15,7 @@ func manageTools() []tool {
 		func(c *call, in struct {
 			ID string `json:"id" jsonschema:"Term id to delete"`
 		}) (any, error) {
-			if strings.TrimSpace(in.ID) == "" {
-				return nil, fail("bad_arguments", "id is required")
-			}
-			if err := c.srv.gate.confirm(c, AskManage, "Delete dictionary term", 1, false); err != nil {
-				return nil, err
-			}
-			if err := c.srv.opt.Host.DeleteTerm(c.ctx, in.ID); err != nil {
-				return nil, err
-			}
-			c.count = 1
-			return map[string]any{"deleted": true, "id": in.ID}, nil
+			return c.deleteOne(in.ID, "Delete dictionary term", false, c.srv.opt.Host.DeleteTerm)
 		})
 	delTerm.destructive = true
 
@@ -32,17 +23,7 @@ func manageTools() []tool {
 		func(c *call, in struct {
 			ID string `json:"id" jsonschema:"App group id to delete"`
 		}) (any, error) {
-			if strings.TrimSpace(in.ID) == "" {
-				return nil, fail("bad_arguments", "id is required")
-			}
-			if err := c.srv.gate.confirm(c, AskManage, "Delete app enhancement group", 1, false); err != nil {
-				return nil, err
-			}
-			if err := c.srv.opt.Host.DeleteAppGroup(c.ctx, in.ID); err != nil {
-				return nil, err
-			}
-			c.count = 1
-			return map[string]any{"deleted": true, "id": in.ID}, nil
+			return c.deleteOne(in.ID, "Delete app enhancement group", false, c.srv.opt.Host.DeleteAppGroup)
 		})
 	delGroup.destructive = true
 
@@ -50,18 +31,8 @@ func manageTools() []tool {
 		func(c *call, in struct {
 			ID string `json:"id" jsonschema:"Single history entry id to delete"`
 		}) (any, error) {
-			if strings.TrimSpace(in.ID) == "" {
-				return nil, fail("bad_arguments", "id is required")
-			}
 			// Deleting history always asks for explicit confirmation.
-			if err := c.srv.gate.confirm(c, AskManage, "Delete one history entry", 1, true); err != nil {
-				return nil, err
-			}
-			if err := c.srv.opt.Host.DeleteHistory(c.ctx, in.ID); err != nil {
-				return nil, err
-			}
-			c.count = 1
-			return map[string]any{"deleted": true, "id": in.ID}, nil
+			return c.deleteOne(in.ID, "Delete one history entry", true, c.srv.opt.Host.DeleteHistory)
 		})
 	delHistory.destructive = true
 
@@ -86,14 +57,7 @@ func manageTools() []tool {
 					return nil, err
 				}
 				out, err := c.srv.opt.Host.UpsertTerms(c.ctx, in.Terms)
-				if err != nil {
-					return nil, err
-				}
-				if out == nil {
-					out = []Term{}
-				}
-				c.count = len(out)
-				return map[string]any{"terms": out}, nil
+				return listResult(c, "terms", out, err)
 			}),
 
 		delTerm,
@@ -106,12 +70,7 @@ func manageTools() []tool {
 				if err := c.srv.gate.confirm(c, AskManage, "Create or rename dictionary category", 1, false); err != nil {
 					return nil, err
 				}
-				cat, err := c.srv.opt.Host.UpsertCategory(c.ctx, in)
-				if err != nil {
-					return nil, err
-				}
-				c.count = 1
-				return cat, nil
+				return c.srv.opt.Host.UpsertCategory(c.ctx, in)
 			}),
 
 		def("upsert_app_group", "Create or update an app enhancement group.", ScopeManage,
@@ -122,15 +81,23 @@ func manageTools() []tool {
 				if err := c.srv.gate.confirm(c, AskManage, "Create or update app enhancement group", 1, false); err != nil {
 					return nil, err
 				}
-				grp, err := c.srv.opt.Host.UpsertAppGroup(c.ctx, in)
-				if err != nil {
-					return nil, err
-				}
-				c.count = 1
-				return grp, nil
+				return c.srv.opt.Host.UpsertAppGroup(c.ctx, in)
 			}),
 
 		delGroup,
 		delHistory,
 	}
+}
+
+func (c *call) deleteOne(id, summary string, alwaysAsk bool, remove func(context.Context, string) error) (any, error) {
+	if strings.TrimSpace(id) == "" {
+		return nil, fail("bad_arguments", "id is required")
+	}
+	if err := c.srv.gate.confirm(c, AskManage, summary, 1, alwaysAsk); err != nil {
+		return nil, err
+	}
+	if err := remove(c.ctx, id); err != nil {
+		return nil, err
+	}
+	return map[string]any{"deleted": true, "id": id}, nil
 }

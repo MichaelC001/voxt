@@ -263,5 +263,3 @@ func speechErr(ctx context.Context, err error) error {
 
 // jobID is a new job's id.
 func jobID() string { return core.NewID(time.Now()) }
-
-func jsonUnmarshal(raw []byte, v any) error { return json.Unmarshal(raw, v) }

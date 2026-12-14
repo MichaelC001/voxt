@@ -17,7 +17,6 @@ package settings
 
 import (
 	"context"
-	"encoding/json"
 	"strings"
 	"time"
 )
@@ -65,12 +64,11 @@ type General struct {
 	OtherLanguages []string `json:"otherLanguages,omitempty"`
 	// LaunchAtLogin opens VoxtMini when the user logs in.
 	LaunchAtLogin bool `json:"launchAtLogin,omitempty"`
-	// MenuBar shows the menu bar icon; CloseToTray keeps VoxtMini running
-	// there when its window closes, so the shortcuts keep working.
+	// The icons and running in the background are independent. With both
+	// icons off, opening VoxtMini again shows its window.
 	MenuBar     bool `json:"menuBar"`
 	CloseToTray bool `json:"closeToTray"`
-	// ShowInDock makes VoxtMini a regular app, with its icon in the Dock
-	// and in ⌘Tab; off (the default), it is in the menu bar only.
+	// ShowInDock also controls whether VoxtMini appears in ⌘Tab.
 	ShowInDock bool `json:"showInDock,omitempty"`
 	// RestoreClipboard puts the clipboard's earlier content back after a
 	// result is pasted. Off (the default), the result stays on the
@@ -103,101 +101,6 @@ type Privacy struct {
 	// LogText writes recognised and generated text to the log; off, the
 	// log has only lengths and timings.
 	LogText bool `json:"logText,omitempty"`
-}
-
-// Audio: the microphone and the sounds around a recording.
-type Audio struct {
-	// Devices are capture device ids in the user's order of preference;
-	// the first one present records, else the system's default input.
-	// DeviceNames are their names when they were last seen, to show the
-	// ones that are not connected.
-	Devices     []string          `json:"devices,omitempty"`
-	DeviceNames map[string]string `json:"deviceNames,omitempty"`
-	// MuteOutput mutes the default output device while recording (after
-	// the start cue, until the recording stops), unmuting only what
-	// VoxtMini muted (internal/outmute, Auralink's, 10-17). Nil until the
-	// user chooses: on (MuteOn), for older documents too, without a
-	// migration (no version wrote it: the P1 placeholder's false was
-	// omitted). Sounds plays a cue when recording starts and another when
-	// it stops. StartSound and StopSound are those cues, as choices of
-	// actnowkit's sounds package: "" the default (one of the ActNow
-	// family's sounds), "none", "system:<name>" for a macOS system sound,
-	// or a family sound's id (10-20). SoundVolume is their volume in
-	// percent (0: DefaultSoundVolume; negative: muted). SoundPreset was the
-	// pair before, by Voxt's preset IDs (10-17): Migrate turns it into StartSound and
-	// StopSound and never writes it again.
-	MuteOutput  *bool  `json:"muteOutput,omitempty"`
-	Sounds      bool   `json:"sounds"`
-	StartSound  string `json:"startSound,omitempty"`
-	StopSound   string `json:"stopSound,omitempty"`
-	SoundVolume int    `json:"soundVolume,omitempty"`
-	SoundPreset string `json:"soundPreset,omitempty"`
-	// VAD is the local voice activity detection a recording goes
-	// through before a speech model hears it (10-15).
-	VAD VAD `json:"vad,omitzero"`
-	// Clean is the light sound processing of the speech model's copy
-	// of a recording (10-16).
-	Clean Clean `json:"clean,omitzero"`
-}
-
-// MuteOn reports whether recordings mute the system's output: the user's
-// choice, else on.
-func (a Audio) MuteOn() bool { return a.MuteOutput == nil || *a.MuteOutput }
-
-// Clean tunes the sound processing of what a speech model gets of a
-// recording (internal/dsp, pure DSP, no model): a high-pass filter (80
-// Hz) takes out hum and rumble, and the level stage raises a quiet voice
-// (measured on the speech only), lowers a very loud one a little, and
-// limits the peaks so nothing clips. The recording kept in the history is
-// the original. On unless Off, so older documents read as on without a
-// migration. Zero fields take dsp.Defaults; there is no UI for them but
-// Off (Settings → Audio → Optimize sound).
-type Clean struct {
-	// Off sends the recording as it was captured.
-	Off bool `json:"off,omitempty"`
-	// HighPassOff and LevelOff turn one stage off (troubleshooting).
-	HighPassOff bool `json:"highPassOff,omitempty"`
-	LevelOff    bool `json:"levelOff,omitempty"`
-	// HighPassHz is the filter's corner.
-	HighPassHz float64 `json:"highPassHz,omitempty"`
-	// TargetDB is the speech level (dBFS) a quiet voice is raised to, by
-	// at most MaxGainDB; speech over LoudDB is lowered to it, by at most
-	// MaxCutDB; the noise floor is never raised over NoiseCeilDB; the
-	// limiter keeps every sample under CeilingDB.
-	TargetDB    float64 `json:"targetDB,omitempty"`
-	MaxGainDB   float64 `json:"maxGainDB,omitempty"`
-	LoudDB      float64 `json:"loudDB,omitempty"`
-	MaxCutDB    float64 `json:"maxCutDB,omitempty"`
-	NoiseCeilDB float64 `json:"noiseCeilDB,omitempty"`
-	CeilingDB   float64 `json:"ceilingDB,omitempty"`
-}
-
-// VAD tunes the local voice activity detection (internal/vad, energy
-// over an adaptive noise floor, no model): a whole recording gets to the
-// speech model without its leading and trailing silence and with long
-// pauses shortened, a live stream gets nothing before the speech
-// starts, and a recording without speech is not sent at all. Zero fields
-// take vad.Defaults (conservative: rather send a little silence than cut
-// a word); there is no UI for them but Off (Settings → Audio).
-type VAD struct {
-	// Off sends every recording whole.
-	Off bool `json:"off,omitempty"`
-	// Thresholds above the noise floor (dB) to start and to stay in
-	// speech, and the level (dBFS) under which nothing is speech.
-	OnsetDB    float64 `json:"onsetDB,omitempty"`
-	OffsetDB   float64 `json:"offsetDB,omitempty"`
-	MinLevelDB float64 `json:"minLevelDB,omitempty"`
-	// HangoverMS of quiet end speech; LeadMS and TailMS are kept around
-	// it; a pause over LongGapMS is shortened to GapKeepMS.
-	HangoverMS int `json:"hangoverMS,omitempty"`
-	LeadMS     int `json:"leadMS,omitempty"`
-	TailMS     int `json:"tailMS,omitempty"`
-	LongGapMS  int `json:"longGapMS,omitempty"`
-	GapKeepMS  int `json:"gapKeepMS,omitempty"`
-	// A stream gets PreRollMS from before the speech, and starts anyway
-	// after MaxHoldMS without it (a stream is never held back for long).
-	PreRollMS int `json:"preRollMS,omitempty"`
-	MaxHoldMS int `json:"maxHoldMS,omitempty"`
 }
 
 // Overlay: the recording overlay's place and look.
@@ -400,115 +303,6 @@ func Defaults() Settings {
 		AppEnhancement: AppEnhancement{Enabled: true},
 		Dictionary:     Dictionary{Enabled: true, ASRHints: true, Glossary: true},
 	}
-}
-
-// Migrate reads a stored document, fills what it lacks with the defaults
-// and brings it to Version. Unknown fields are dropped.
-func Migrate(data []byte) (Settings, error) {
-	s := Defaults()
-	if len(data) == 0 {
-		return s, nil
-	}
-	if err := json.Unmarshal(data, &s); err != nil {
-		return Defaults(), err
-	}
-	// An older version's default, which nobody could tell from a choice,
-	// becomes this one's; a value the user chose stays.
-	if s.Version < 2 && s.Overlay.Opacity == 1 || s.Version < 3 && s.Overlay.Opacity == 0.72 {
-		// Version 2: the overlay is translucent over a blur (1 was version
-		// 1's default); version 3: 0.8 (version 2's was 0.72).
-		s.Overlay.Opacity = DefaultOpacity
-	}
-	if s.Version < 3 && s.Overlay.Radius == 16 {
-		s.Overlay.Radius = DefaultRadius // version 3: rounder, as Voxt's
-	}
-	if s.Version < 4 {
-		migrateShortcuts(&s.Features)
-	}
-	if s.Version < 5 {
-		// Version 5: Prompt is the whole task prompt, no longer rules
-		// added to it; session.MergeRules makes one of the rules.
-		for _, f := range []*Feature{&s.Features.Transcribe.Feature, &s.Features.Translate.Feature, &s.Features.Rewrite.Feature} {
-			if f.Rules == "" {
-				f.Rules, f.Prompt = f.Prompt, ""
-			}
-		}
-	}
-	migrateSoundPreset(&s.Audio)
-	dropRemovedProviders(&s)
-	s.Version = Version
-	return normalize(s), nil
-}
-
-// DefaultSoundVolume is the cues' volume until the user sets one.
-const DefaultSoundVolume = 70
-
-// SoundVolumeOrDefault is the cues' volume in percent: SoundVolume, or
-// DefaultSoundVolume when unset (0); a negative one is muted.
-func (a Audio) SoundVolumeOrDefault() int {
-	switch {
-	case a.SoundVolume == 0:
-		return DefaultSoundVolume
-	case a.SoundVolume < 0:
-		return 0
-	}
-	return min(a.SoundVolume, 100)
-}
-
-// SetSoundVolume keeps v (percent) as the cues' volume; 0 is stored as
-// muted (-1), as 0 is unset.
-func (a *Audio) SetSoundVolume(v int) {
-	if v <= 0 {
-		a.SoundVolume = -1
-		return
-	}
-	a.SoundVolume = min(v, 100)
-}
-
-// presetSounds are the system sounds of Voxt's presets (macx.Presets
-// before 10-20), start then stop: what migrateSoundPreset keeps of a
-// chosen preset. Soft (Pop, Tink), the default, becomes the family's
-// default sounds.
-var presetSounds = map[string][2]string{
-	"glass": {"Ping", "Ping"}, "funk": {"Morse", "Morse"}, "submarine": {"Submarine", "Submarine"},
-	"basso": {"Basso", "Basso"}, "bottle": {"Bottle", "Bottle"}, "frog": {"Frog", "Frog"},
-	"hero": {"Hero", "Hero"}, "purr": {"Purr", "Purr"}, "sosumi": {"Sosumi", "Sosumi"},
-}
-
-// migrateSoundPreset turns a Voxt preset into the start and stop cues it
-// played, as macOS system sounds; Soft and unknown IDs into the defaults.
-func migrateSoundPreset(a *Audio) {
-	if p, ok := presetSounds[a.SoundPreset]; ok && a.StartSound == "" && a.StopSound == "" {
-		a.StartSound, a.StopSound = "system:"+p[0], "system:"+p[1]
-	}
-	a.SoundPreset = ""
-}
-
-// migrateShortcuts moves version 3's default shortcuts, Auralink's (fn,
-// fn+Shift, fn+Control, Control+Command+V), to the family's (version 4):
-// each one that is still exactly its default; a shortcut the user
-// changed, added or removed stays.
-func migrateShortcuts(f *Features) {
-	old := func(hs []Hotkey, keys string) bool {
-		return len(hs) == 1 && oldDefault(hs[0], keys)
-	}
-	if old(f.Transcribe.Hotkeys, "Fn") {
-		f.Transcribe.Hotkeys = []Hotkey{{Keys: DefaultTranscribe, Trigger: TriggerTap}}
-	}
-	if old(f.Translate.Hotkeys, "Fn+Shift") {
-		f.Translate.Hotkeys = []Hotkey{{Keys: DefaultTranslate, Trigger: TriggerTap}}
-	}
-	if old(f.Rewrite.Hotkeys, "Fn+Control") {
-		f.Rewrite.Hotkeys = []Hotkey{{Keys: DefaultRewrite, Trigger: TriggerTap}}
-	}
-	if oldDefault(f.PasteLast, "Control+Command+V") {
-		f.PasteLast = Hotkey{Keys: DefaultPasteLast, Trigger: TriggerTap}
-	}
-}
-
-// oldDefault reports whether h is keys tapped, as version 3 wrote it.
-func oldDefault(h Hotkey, keys string) bool {
-	return h.Keys == keys && (h.Trigger == "" || h.Trigger == TriggerTap)
 }
 
 // Changed is published after an update is saved. Topic "settings.changed".

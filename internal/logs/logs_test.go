@@ -89,3 +89,36 @@ func TestFilesRotate(t *testing.T) {
 	}
 	r.Close() // twice is fine
 }
+
+func BenchmarkFullTail(b *testing.B) {
+	r := New(Options{})
+	defer r.Close()
+	for range 2100 {
+		r.Append(core.LogEntry{Source: "app", Message: "line"})
+	}
+	for b.Loop() {
+		if len(r.Tail(2000, "")) != 2000 {
+			b.Fatal("short tail")
+		}
+	}
+}
+
+func TestTailAcrossWrap(t *testing.T) {
+	r := New(Options{Size: 5})
+	defer r.Close()
+	for i := 1; i <= 12; i++ {
+		r.Append(core.LogEntry{})
+		for n := -1; n < 8; n++ {
+			got := r.Tail(n, "")
+			if len(got) != max(0, min(n, i, 5)) {
+				t.Fatalf("after %d: Tail(%d) returned %d lines", i, n, len(got))
+			}
+			for j, line := range got {
+				if line.Seq != uint64(i-len(got)+1+j) {
+					t.Fatalf("after %d: Tail(%d)[%d] seq %d", i, n, j, line.Seq)
+				}
+				got[j].Seq = 0
+			}
+		}
+	}
+}

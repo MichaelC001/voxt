@@ -2,6 +2,7 @@
 // The checkpoint's Qwen2 byte-level BPE tokenizer, with its added tokens.
 #pragma once
 
+#include <array>
 #include <filesystem>
 #include <memory>
 #include <string>
@@ -41,6 +42,9 @@ private:
   std::vector<std::string> tokens_by_id_;
   std::unordered_map<std::string, int> merge_ranks_;
   std::vector<AddedToken> added_tokens_;
+  // Leftmost, longest added-token matching without scanning the whole
+  // table at every byte of a dictionary or a transcript.
+  std::array<std::vector<size_t>, 256> starts_;
   std::unordered_map<int, size_t> added_token_index_by_id_;
   std::unique_ptr<Pcre2Regex> split_pattern_;
 };

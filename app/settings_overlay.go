@@ -99,48 +99,28 @@ func (a *app) overlaySettings() {
 	t := curTheme(c)
 	f := &a.settingsForm.ovStyle
 	a.overlayPreview() // settings_overlay_preview.go
+	edited := func() {
+		a.overlayEdited()
+		a.bump()
+	}
+	a.segmentRow("ov-position", i18n.T("Position"), i18n.T("On the display under the pointer."),
+		&f.position, i18n.T("Bottom centre"), i18n.T("Top centre")).OnChange(edited)
+	a.switchRow("ov-time", i18n.T("Show the recording time"), "", &f.showTime, nil).OnChange(edited)
+	a.switchRow("ov-live", i18n.T("Show live text"), "", &f.liveText, nil).OnChange(edited)
+
 	slider := func(key, label string, value *float64, lo, hi, step float64, text string) {
-		ui.Row().Style(style.Gap(px(t, sp3)), style.Align(style.Center)).Children(func() {
-			sig := bindSig(a, value)
-			ui.Slider(sig, lo, hi).Step(step).Key(key).Label(label).Style(style.Width(px(t, 160)), style.Shrink(1), style.MinWidth(px(t, 100))).OnChange(func() {
-				*value = sig.Peek()
-				a.overlayEdited()
-				a.bump()
+		settingRow(key, label, "", func() {
+			ui.Row().Style(style.Gap(px(t, sp3)), style.Align(style.Center)).Children(func() {
+				sig := bindSig(a, value)
+				ui.Slider(sig, lo, hi).Step(step).Key(key+"-slider").Label(label).Style(style.Width(px(t, 160)), style.Shrink(1), style.MinWidth(px(t, 100))).OnChange(func() {
+					*value = sig.Peek()
+					edited()
+				})
+				ui.Text(text).Style(style.FontSize(px(t, fsCaption)), style.TextColor(tok(t).Text2), style.Font("monospace"), style.Width(px(t, 40)), style.NoShrink(true), style.SingleLine(true))
 			})
-			ui.Text(text).Style(style.FontSize(px(t, fsCaption)), style.TextColor(tok(t).Text2), style.Font("monospace"), style.Width(px(t, 40)), style.NoShrink(true), style.SingleLine(true))
 		})
 	}
-	settingRow("ov-position", i18n.T("Position"), i18n.T("On the display under the pointer."), func() {
-		sig := bindSig(a, &f.position)
-		ui.Segmented(sig, i18n.T("Bottom centre"), i18n.T("Top centre")).Key("ov-position-seg").Label(i18n.T("Position")).OnChange(func() {
-			f.position = sig.Peek()
-			a.overlayEdited()
-			a.bump()
-		})
-	})
-	settingRow("ov-time", i18n.T("Show the recording time"), "", func() {
-		sig := bindSig(a, &f.showTime)
-		ui.Switch(sig, "").Key("ov-time-switch").Label(i18n.T("Show the recording time")).OnChange(func() {
-			f.showTime = sig.Peek()
-			a.overlayEdited()
-			a.bump()
-		})
-	})
-	settingRow("ov-live", i18n.T("Show live text"), "", func() {
-		sig := bindSig(a, &f.liveText)
-		ui.Switch(sig, "").Key("ov-live-switch").Label(i18n.T("Show live text")).OnChange(func() {
-			f.liveText = sig.Peek()
-			a.overlayEdited()
-			a.bump()
-		})
-	})
-	settingRow("ov-margin", i18n.T("Distance from the edge"), "", func() {
-		slider("ov-margin-slider", i18n.T("Distance from the edge"), &f.margin, 0, ovMaxMargin, 4, fmt.Sprintf("%.0f", f.margin))
-	})
-	settingRow("ov-opacity", i18n.T("Opacity"), "", func() {
-		slider("ov-opacity-slider", i18n.T("Opacity"), &f.opacity, 0.5, 1, 0.05, fmt.Sprintf("%.0f%%", f.opacity*100))
-	})
-	settingRow("ov-radius", i18n.T("Corner radius"), "", func() {
-		slider("ov-radius-slider", i18n.T("Corner radius"), &f.radius, 0, ovMaxRadius, 1, fmt.Sprintf("%.0f", f.radius))
-	})
+	slider("ov-margin", i18n.T("Distance from the edge"), &f.margin, 0, ovMaxMargin, 4, fmt.Sprintf("%.0f", f.margin))
+	slider("ov-opacity", i18n.T("Opacity"), &f.opacity, 0.5, 1, 0.05, fmt.Sprintf("%.0f%%", f.opacity*100))
+	slider("ov-radius", i18n.T("Corner radius"), &f.radius, 0, ovMaxRadius, 1, fmt.Sprintf("%.0f", f.radius))
 }

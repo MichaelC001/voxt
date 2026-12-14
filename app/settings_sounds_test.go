@@ -291,3 +291,49 @@ func TestSoundsWhileRecording(t *testing.T) {
 		t.Fatalf("cues %v", got)
 	}
 }
+
+// One preview has one expiry, even when the picker has many rows and
+// repeatedly changes its filter. Dismissing it retires the last timer.
+func TestSoundPanelPreviewLifetime(t *testing.T) {
+	var st soundPickerState
+	st.init()
+	checks := 0
+	playing := sounds.System("Pop")
+	sp := soundPickerSpec{System: []string{"Pop", "Tink", "Basso", "Blow"}, Playing: func() (string, time.Duration) { checks++; return playing, time.Second }}
+	open := ui.NewSignal(true)
+	tt := ui.NewTester(func() {
+		ui.Dynamic(func() {
+			if open.Get() {
+				soundPanel(sp, &st)
+			}
+		})
+	}, 500, 400)
+	defer tt.Close()
+	frames(tt)
+	if checks != 1 {
+		t.Errorf("playback checks per build: %d, want 1", checks)
+	}
+	for _, q := range []string{"p", "t", ""} {
+		st.query.Set(q)
+		frames(tt)
+	}
+	if checks != 1 || !has(tt, "Stop Pop") {
+		t.Errorf("filtering lost the preview or restarted its timer (%d playback checks)", checks)
+	}
+	playing = sounds.System("Tink")
+	tt.Advance(time.Second)
+	frames(tt)
+	if !has(tt, "Play Pop") || !has(tt, "Stop Tink") {
+		t.Error("the play buttons did not follow the new preview")
+	}
+	if got := st.rev.Peek(); got != 1 {
+		t.Errorf("expiry updates: %d, want 1", got)
+	}
+	open.Set(false)
+	frames(tt)
+	tt.Advance(2 * time.Second)
+	frames(tt)
+	if got := st.rev.Peek(); got != 1 {
+		t.Errorf("updates after dismissal: %d, want 1", got)
+	}
+}

@@ -193,6 +193,7 @@ func (f *fake) handle(m wire.Message) {
 				Device: wire.Device{Name: "Fake", OS: "Linux", MemoryBytes: 16 << 30}})
 		}
 	case wire.MethodShutdown:
+		f.notify(wire.MethodLog, wire.LogParams{Level: "info", Message: "fake voxtmini-llm stopping"})
 		f.result(m.ID, wire.Empty{})
 		os.Exit(0)
 	case wire.MethodStatus:

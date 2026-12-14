@@ -17,6 +17,7 @@ import (
 // pages builds the page the router shows.
 func (a *app) pages() {
 	a.router.View(func(r *ui.Route) {
+		a.fades.page.route(r, &a.fades.pageTab)
 		for _, p := range pages {
 			if r.Match(p.path) {
 				r.Title(pageTitle(p.path))
@@ -32,6 +33,9 @@ func (a *app) pages() {
 // pageShown runs when the router goes to path: pages that read something
 // when they show start it here.
 func (a *app) pageShown(path string) {
+	if path != modelsPath {
+		a.memWatch.Store(nil)
+	}
 	a.forgetScrolls("page/") // a page shown anew starts at its top
 	if path != "/app-enhancement" {
 		a.dropIcons() // appicons.go: no list shows them now

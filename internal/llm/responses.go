@@ -1,160 +1,26 @@
 package llm
 
-import (
-	"context"
-	"errors"
-	"net/http"
-	"strings"
-	"time"
-)
-
-// Responses is the OpenAI Responses API transport (POST {base}/responses,
-// GET {base}/models), for a service that offers it (Preset.Responses:
-// OpenAI, xAI, Volcengine Ark, DashScope, a custom server). System
-// messages become instructions, the others input; nothing is stored (store:false); the
-// API has no stop sequences or seed, so Request.Stop and Seed are not sent.
-type Responses struct {
-	httpTransport
-}
+import "strings"
 
 // minOutputTokens is OpenAI's smallest max_output_tokens (a lower value is
 // refused; llm.Probe asks for 8).
 const minOutputTokens = 16
 
-// NewResponses returns a Responses API backend for p (a resolved preset).
-// client nil means http.DefaultClient; secrets may be nil for a keyless
-// local server.
-func NewResponses(p Preset, client *http.Client, secrets Secrets) *Responses {
-	return &Responses{httpTransport: httpTransport{preset: p, client: client, secrets: secrets}}
-}
-
-func (r *Responses) Info() BackendInfo {
-	return BackendInfo{ID: r.preset.ID, Transport: TransportResponses, Local: r.preset.Local, JSONMode: r.preset.JSONMode, ThirdParty: !r.preset.Local}
-}
-
-// respOpts are the parts of a request body a refusal may relax.
-type respOpts struct {
-	stream, extra, store, sampling bool
-}
-
-func (r *Responses) body(req Request, model string, o respOpts) map[string]any {
-	msgs := req.Messages
-	if req.Format == FormatJSON {
-		msgs = withJSONInstruction(msgs, req.Schema, r.preset.JSONMode != JSONSchemaMode || req.Schema == nil)
-	}
-	var system []string
-	input := make([]oaMessage, 0, len(msgs))
-	for _, m := range msgs {
-		if m.Role == System {
-			system = append(system, m.Content)
-			continue
-		}
-		input = append(input, oaMessage{Role: string(m.Role), Content: m.Content})
-	}
-	b := map[string]any{}
-	if o.extra {
-		for k, v := range r.preset.ExtraBody {
-			b[k] = v
-		}
-	}
-	b["model"], b["input"], b["stream"] = model, input, o.stream
-	if o.store {
+// The Responses API takes system messages as instructions and the rest as
+// input. It accepts neither stop sequences nor a seed.
+func (r *httpTransport) responsesBody(b map[string]any, req Request, store bool) {
+	system, input := r.splitMessages(req.Messages)
+	b["input"], b["stream"] = input, req.OnDelta != nil
+	if store {
 		b["store"] = false
 	}
 	if instr := strings.TrimSpace(strings.Join(system, "\n\n")); instr != "" {
 		b["instructions"] = instr
 	}
-	if o.sampling && req.Temperature != nil {
-		b["temperature"] = *req.Temperature
-	}
-	if o.sampling && req.TopP != nil {
-		b["top_p"] = *req.TopP
-	}
 	if req.MaxTokens > 0 {
 		b["max_output_tokens"] = max(req.MaxTokens, minOutputTokens)
-	}
-	if req.Format == FormatJSON {
-		switch {
-		case r.preset.JSONMode == JSONSchemaMode && req.Schema != nil:
-			name := req.Schema.Name
-			if name == "" {
-				name = "result"
-			}
-			b["text"] = map[string]any{"format": map[string]any{"type": "json_schema", "name": name, "schema": req.Schema, "strict": false}}
-		case r.preset.JSONMode == JSONSchemaMode, r.preset.JSONMode == JSONObjectMode:
-			b["text"] = map[string]any{"format": map[string]any{"type": "json_object"}}
-		}
 	}
 	if searches(r.search, req) {
 		b["tools"] = []any{map[string]any{"type": "web_search"}}
 	}
-	return b
-}
-
-// Chat makes one attempt.
-func (r *Responses) Chat(ctx context.Context, req Request) (Response, error) {
-	model := req.Model
-	if model == "" {
-		model = r.preset.DefaultModel
-	}
-	if model == "" {
-		return Response{}, newErr(CodeConfig, "provider", r.preset.ID, "field", "model")
-	}
-	start := time.Now()
-	o := respOpts{stream: req.OnDelta != nil, extra: len(r.preset.ExtraBody) > 0, store: true, sampling: true}
-	url := r.preset.BaseURL + "/responses"
-	resp, err := r.send(ctx, http.MethodPost, url, r.body(req, model, o), model, req.Timeout)
-	// Relax what a server rejects, once each (as OpenAI.Chat): temperature
-	// / top_p (reasoning models), store (a compatible server without it)
-	// and the preset's ExtraBody.
-relax:
-	for range 3 {
-		var e *Error
-		if !errors.As(err, &e) || e.Code != CodeBadRequest {
-			break
-		}
-		detail := strings.ToLower(e.Params["detail"])
-		switch {
-		case o.sampling && (req.Temperature != nil || req.TopP != nil) && (strings.Contains(detail, "temperature") || strings.Contains(detail, "top_p")):
-			o.sampling = false
-		case o.store && strings.Contains(detail, "store"):
-			o.store = false
-		case o.extra && mentionsExtra(r.preset, detail):
-			o.extra = false
-		default:
-			break relax
-		}
-		resp, err = r.send(ctx, http.MethodPost, url, r.body(req, model, o), model, req.Timeout)
-	}
-	if err != nil {
-		return Response{}, err
-	}
-	defer resp.Body.Close()
-	var out Response
-	if o.stream {
-		onDelta := req.OnDelta
-		if onDelta == nil {
-			onDelta = func(string) {}
-		}
-		out, err = r.readStream(ctx, resp.Body, onDelta, req.Timeout)
-	} else {
-		out, err = r.readOne(ctx, resp.Body, req.Timeout)
-	}
-	if err != nil {
-		return Response{}, err
-	}
-	if out.Model == "" {
-		out.Model = model
-	}
-	out.Provider = r.preset.ID
-	out.Latency = time.Since(start)
-	if out.FinishReason == FinishFilter && out.Text == "" {
-		return out, newErr(CodeFiltered, "provider", r.preset.ID)
-	}
-	return out, nil
-}
-
-// Models lists the service's models (GET {base}/models, as OpenAI's).
-func (r *Responses) Models(ctx context.Context) ([]ModelInfo, error) {
-	return (&OpenAI{httpTransport: r.httpTransport}).Models(ctx)
 }

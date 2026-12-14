@@ -1,9 +1,11 @@
 package session
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/hehehai/VoxtMini/internal/settings"
+	"github.com/hehehai/VoxtMini/internal/vad"
 )
 
 func TestStripEnd(t *testing.T) {
@@ -12,6 +14,12 @@ func TestStripEnd(t *testing.T) {
 		{"Send it now OVER", "over", "Send it now"},
 		{"send it now ｏｖｅｒ。", "over", "send it now"},
 		{"over", "over", ""},
+		{"Ready ＯＶＥＲ！ 🎉", " OvEr ", "Ready"},
+		{"βover", "over", "βover"},
+		{"预算 5Ｋ", "5k", "预算"},
+		{"相遇𠮷野家。", "𠮷野家", "相遇"},
+		{"🗣️", "over", "🗣️"},
+		{"yes", "     ", "yes"},
 		{"It's a takeover", "over", "It's a takeover"},
 		{"over and out", "over", "over and out"},
 		{"Done, that's all.", "that's  all", "Done"},
@@ -79,6 +87,30 @@ func TestEndCommand(t *testing.T) {
 			// The speech, the detector's hangover and a second of quiet.
 			if n := h.audio.recorded(); n < spoken+10 || n > spoken+30 {
 				t.Errorf("stopped after %d frames", n)
+			}
+		})
+	}
+}
+
+// Each partial carries the whole caption so far. Only its end decides
+// whether the next silence should stop capture.
+func BenchmarkEndWatch(b *testing.B) {
+	for _, tc := range []struct {
+		name, text, word string
+		want             bool
+	}{
+		{"short", "The meeting is over.", "over", true},
+		{"long", strings.Repeat("今天我们继续讨论这个问题。", 200) + "完毕。", "完毕", true},
+		{"long-miss", strings.Repeat("The meeting is not over yet. ", 400), "over", false},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			w := newEndWatch(tc.word, vad.Params{}, func() {})
+			b.ReportAllocs()
+			for b.Loop() {
+				w.heard(tc.text)
+			}
+			if w.tail != tc.want {
+				b.Fatalf("matched: %v", w.tail)
 			}
 		})
 	}

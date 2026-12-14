@@ -1,28 +1,9 @@
 import Foundation
 
-/// Writes protocol lines, one whole line at a time, to a sink (the
-/// process's original stdout; a buffer in tests).
-public final class LineWriter: @unchecked Sendable {
-    private let sink: @Sendable (Data) -> Void
-    private let lock = NSLock()
-    private let encoder = makeEncoder()
-
-    public init(sink: @escaping @Sendable (Data) -> Void) {
-        self.sink = sink
+extension LineWriter {
+    public convenience init(sink: @escaping @Sendable (Data) -> Void) {
+        self.init(logPrefix: "llm", sink: sink)
     }
-
-    private func send<P: Encodable>(_ message: Outgoing<P>) {
-        guard var data = try? encoder.encode(message) else {
-            FileHandle.standardError.write(Data("[llm] could not encode a \(message.method ?? "response") message\n".utf8))
-            return
-        }
-        data.append(0x0A)
-        lock.withLock { sink(data) }
-    }
-
-    public func result<P: Encodable>(_ id: String, _ value: P) { send(Outgoing.response(id, value)) }
-    public func fail(_ id: String, _ error: RPCError) { send(Outgoing<Empty>.failure(id, error)) }
-    public func notify<P: Encodable>(_ method: String, _ params: P) { send(Outgoing.notification(method, params)) }
 
     /// A structured log line for the app's logs panel.
     public func log(_ level: String, _ message: String, job: String? = nil) {
@@ -213,9 +194,7 @@ extension Server {
     /// (the app quit or crashed), then cancels the chat and exits.
     public func serveStdin() {
         let thread = Thread { [self] in
-            while let line = readLine(strippingNewline: true) {
-                let trimmed = line.trimmingCharacters(in: .whitespaces)
-                if trimmed.isEmpty { continue }
+            while let trimmed = Incoming.readNonemptyLine() {
                 handle(line: Data(trimmed.utf8))
             }
             FileHandle.standardError.write(Data("[llm] stdin closed, exiting\n".utf8))

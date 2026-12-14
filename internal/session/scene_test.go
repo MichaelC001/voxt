@@ -92,6 +92,7 @@ func TestScene(t *testing.T) {
 			group: "g-browser", source: appctx.SourceBrowserApp, prompt: "Keep it formal in Google Chrome.", app: "Google Chrome", urlRead: true},
 		{name: "url fails", target: safari, url: &fakeURL{err: errors.New("no focused window")}, source: appctx.SourceGlobal, urlRead: true},
 		{name: "app enhancement off", target: slack, off: true, source: appctx.SourceGlobal},
+		{name: "no address read when off", target: chrome, off: true, source: appctx.SourceGlobal},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			u := tc.url
@@ -99,9 +100,9 @@ func TestScene(t *testing.T) {
 				u = &fakeURL{}
 			}
 			h := newHarness(t, &fakeStreamer{final: "hello"}, &fakeLLM{text: "Hello."}, func(c *Config, s *settings.Settings) {
+				s.AppEnhancement.Enabled = !tc.off
 				c.Scene = &SceneConfig{
-					Rules:      func() (appctx.Rules, bool) { return sceneRules(), !tc.off },
-					IsBrowser:  func(id string) bool { return id == chrome.BundleID || id == safari.BundleID },
+					Rules:      sceneRules,
 					URL:        u.read,
 					URLTimeout: 150 * time.Millisecond,
 				}
@@ -192,12 +193,13 @@ func TestSceneSkipped(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t, &fakeStreamer{final: "hello"}, &fakeLLM{text: "Hello."}, func(c *Config, s *settings.Settings) {
 				c.Self = 4242
-				c.Scene = &SceneConfig{Rules: func() (appctx.Rules, bool) {
+				s.AppEnhancement.Browsers = []settings.Browser{{BundleID: tc.req.Target.BundleID}}
+				c.Scene = &SceneConfig{Rules: func() appctx.Rules {
 					r := sceneRules()
 					r.Groups = append(r.Groups, appctx.Group{ID: "all", Name: "All", Enabled: true, Prompt: "Everywhere.",
 						Apps: []appctx.App{{BundleID: "dev.hehehai.voxtmini"}}, Features: appctx.DefaultFeatures})
-					return r, true
-				}, IsBrowser: func(string) bool { return true }, URL: u.read}
+					return r
+				}, URL: u.read}
 			})
 			id, err := h.m.Start(tc.req)
 			if err != nil {
@@ -223,8 +225,7 @@ func TestSceneLLMOff(t *testing.T) {
 	u := &fakeURL{urls: map[string]string{chrome.BundleID: "https://linear.app/"}, delay: 80 * time.Millisecond}
 	h := newHarness(t, &fakeFile{text: "hello"}, nil, func(c *Config, s *settings.Settings) {
 		s.Features.Transcribe.Enhance = false
-		c.Scene = &SceneConfig{Rules: func() (appctx.Rules, bool) { return r, true },
-			IsBrowser: func(id string) bool { return id == chrome.BundleID }, URL: u.read, URLTimeout: time.Second}
+		c.Scene = &SceneConfig{Rules: func() appctx.Rules { return r }, URL: u.read, URLTimeout: time.Second}
 	})
 	h.text.focus = proto.FocusResult{PID: chrome.PID, Role: "AXTextArea", Editable: true}
 	id, _ := h.m.Start(StartRequest{Kind: store.KindTranscribe, Target: chrome})
@@ -245,7 +246,7 @@ func TestSceneLLMOff(t *testing.T) {
 // TestSceneAnswerCard: a result left in the answer card presses nothing.
 func TestSceneAnswerCard(t *testing.T) {
 	h := newHarness(t, &fakeStreamer{final: "hello"}, &fakeLLM{text: "Hello."}, func(c *Config, s *settings.Settings) {
-		c.Scene = &SceneConfig{Rules: func() (appctx.Rules, bool) { return sceneRules(), true }}
+		c.Scene = &SceneConfig{Rules: sceneRules}
 	})
 	h.text.focus = proto.FocusResult{PID: slack.PID, Role: "AXButton"}
 	id := h.start()
@@ -282,7 +283,7 @@ func TestSceneWrite(t *testing.T) {
 			model := &fakeLLM{text: tc.answer}
 			h := newHarness(t, &fakeFile{text: "hello"}, model, func(c *Config, s *settings.Settings) {
 				c.Select = &fakeSelector{text: tc.sel}
-				c.Scene = &SceneConfig{Rules: func() (appctx.Rules, bool) { return rules, true }}
+				c.Scene = &SceneConfig{Rules: func() appctx.Rules { return rules }}
 			})
 			id, err := h.m.Start(StartRequest{Kind: tc.kind, Target: slack})
 			if err != nil {

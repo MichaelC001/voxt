@@ -7,6 +7,7 @@ package main
 import (
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -23,7 +24,6 @@ import (
 func (a *app) overlayView() {
 	c := ui.Current()
 	a.ovCtx = c
-	c.SetTheme(overlayTheme())
 	// The root draws the theme's background unless told not to: in this
 	// transparent window only the face may show.
 	c.Root().Style(style.Background(style.Transparent))
@@ -31,52 +31,68 @@ func (a *app) overlayView() {
 		a.bumpOverlay()
 		return a.ov.motion.Moving() || a.contentAlpha() < 1
 	})
-	ui.Dynamic(func() {
-		_ = a.ovRev.Get()
-		defer c.Root().Style(style.Background(style.Transparent))
-		a.overlayMeasure()
-		if a.ov.reveal {
-			// This frame draws the new face: opaque from the next one.
-			a.ov.reveal = false
-			a.post(a.revealOverlay)
-		}
-		motion := a.overlayMotion()
-		if !motion {
-			c.DisableAnimations()
-		}
-		if a.ov.tickCancel != nil {
-			a.ov.tickCancel()
-			a.ov.tickCancel = nil
-		}
-		switch {
-		case motion && (a.ov.mode == ovRecording || a.ov.mode == ovWorking || a.ov.mode == ovAnswer && (a.cardRecording() || a.cardNow().spinning())):
-			a.ov.tickCancel = c.After(layout.Tick, a.bumpOverlay)
-		case a.ov.mode == ovRecording && a.prefs.Overlay.ShowTime:
-			a.ov.tickCancel = c.After(250*time.Millisecond, a.bumpOverlay) // the time
-		}
-		look := pillLook{time: a.prefs.Overlay.ShowTime, motion: motion, phase: a.overlayPhase(), w: a.ov.w}
-		fit := a.overlayFaceFit() // overlay_motion.go: the face as it moves
-		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(layout.Pad), style.Align(style.Center), style.Justify(a.overlayJustify())).Children(func() {
-			o := a.prefs.Overlay
-			switch a.ov.mode {
-			case ovAnswer:
-				// Voxt's card does not move (isMovableByWindowBackground off):
-				// its text is selectable.
-				fit.face(faceStyle(ui.Column().Key("ov-face"), o, ovAnswer, a.ov.h)).Children(func() {
-					fit.content(func() { a.overlayCard() })
-				})
-			case ovNotice:
-				a.overlayNotice(fit)
-			default:
-				// The pointer goes through it (passThrough): nothing to drag.
-				fit.face(faceStyle(ui.Column().Key("ov-face"), o, a.ov.mode, a.ov.h)).Children(func() {
-					fit.content(func() {
-						overlayPill(a.pillSession(), a.ov.mode, look) // mute_link.go: the output's note
-					})
-				})
+	ui.Themed(overlayTheme()).Style(
+		style.Width(style.Fill), style.Height(style.Fill), style.Background(style.Transparent),
+		style.Padding(layout.Pad), style.Align(style.Center),
+		style.Justify(func() style.Alignment { a.ovRev.Get(); return a.overlayJustify() }),
+	).Children(func() {
+		ui.Dynamic(func() {
+			_ = a.ovRev.Get()
+			a.overlayMeasure()
+			if a.ov.reveal {
+				// This frame draws the new face: opaque from the next one.
+				a.ov.reveal = false
+				a.dispatch(a.revealOverlay)
 			}
+			motion := a.overlayMotion()
+			if !motion {
+				c.DisableAnimations()
+			}
+			a.overlayTick(motion)
+			a.drawOverlayFace(a.overlayFaceFit(), motion)
 		})
 	})
+}
+
+// Keep just the next tick for the waveform, spinner or clock.
+func (a *app) overlayTick(motion bool) {
+	c := ui.Current()
+	if a.ov.tickCancel != nil {
+		a.ov.tickCancel()
+		a.ov.tickCancel = nil
+	}
+	switch {
+	case motion && (a.ov.mode == ovRecording || a.ov.mode == ovWorking || a.ov.mode == ovAnswer && (a.cardRecording() || a.cardNow().spinning())):
+		a.ov.tickCancel = c.After(layout.Tick, a.bumpOverlay)
+	case a.ov.mode == ovRecording && a.prefs.Overlay.ShowTime:
+		a.ov.tickCancel = c.After(250*time.Millisecond, a.bumpOverlay) // the time
+	}
+}
+
+// The face and its contents move together inside the window's fixed padding.
+func (a *app) drawOverlayFace(fit faceFit, motion bool) {
+	o := a.prefs.Overlay
+	switch a.ov.mode {
+	case ovAnswer:
+		// Voxt's card does not move (isMovableByWindowBackground off):
+		// its text is selectable.
+		fit.face(faceStyle(ui.Column().Key("ov-face"), o, ovAnswer, a.ov.h)).Children(func() {
+			fit.content(a.overlayCard)
+		})
+	case ovNotice:
+		a.overlayNotice(fit)
+	default:
+		look := pillLook{time: a.prefs.Overlay.ShowTime, motion: motion, phase: a.overlayPhase(), w: a.ov.w}
+		if a.ov.mode == ovRecording || a.ov.mode == ovWorking {
+			look.caption = &a.ov.caption
+		}
+		// The pointer goes through it (passThrough): nothing to drag.
+		fit.face(faceStyle(ui.Column().Key("ov-face"), o, a.ov.mode, a.ov.h)).Children(func() {
+			fit.content(func() {
+				overlayPill(a.pillSession(), a.ov.mode, look) // mute_link.go: the output's note
+			})
+		})
+	}
 }
 
 // Colours of the face; the live text's is Voxt's: white, 85 %.
@@ -114,10 +130,11 @@ func faceStyle(e ui.Element, o settings.Overlay, mode overlayMode, h int) ui.Ele
 // pillLook is how the pill draws: with the time, moving, at phase
 // seconds, w DIPs wide.
 type pillLook struct {
-	time   bool
-	motion bool
-	phase  float64
-	w      int
+	caption *liveCaption
+	time    bool
+	motion  bool
+	phase   float64
+	w       int
 }
 
 // overlayPill is the recording and working pill of s in mode, look.w
@@ -126,7 +143,10 @@ type pillLook struct {
 // compact card); with live text the row and the text's line under it,
 // both centred, in the wider padding of Voxt's card with text.
 func overlayPill(s session.Snapshot, mode overlayMode, look pillLook) {
-	text, hint := pillLine(s)
+	if look.caption == nil { // Settings preview
+		look.caption = &liveCaption{}
+	}
+	text, hint := look.caption.line(s)
 	// The face's border takes layout.Border of its padding (MyGo's border box).
 	col := ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Padding(layout.PillPadY-layout.Border, layout.PillPadX-layout.Border))
 	if text != "" {
@@ -163,7 +183,7 @@ func overlayPill(s session.Snapshot, mode overlayMode, look pillLook) {
 				ui.Text(text).Style(style.FontSize(layout.LiveSize), style.FontWeight(style.Weight(layout.LiveWeight)), style.TextColor(ovText2), style.SingleLine(true), style.NoShrink(true))
 			})
 		case text != "":
-			liveLine(text, float32(max(look.w, layout.PillW)-2*layout.LivePadX), look.motion)
+			look.caption.liveLine(float32(max(look.w, layout.PillW)-2*layout.LivePadX), look.motion)
 		}
 	})
 }
@@ -207,68 +227,102 @@ func liveLineText(s session.Snapshot) string {
 	return strings.Join(strings.Fields(liveText(s)), " ")
 }
 
-// liveLine is the live text on one line, width DIPs wide: centred while
-// it fits, else scrolled so that its newest words show at the right
-// edge, sliding left as more come (180 ms, Voxt's 0.2 s ease-out), the
-// letters at the left edge fading out to say that more came before. The
-// key is the session's: a new one starts where its text is, not sliding.
-func liveLine(text string, width float32, motion bool) {
-	measure := func(t string) float32 {
-		k := liveTextKey(t)
-		return ui.ShapeRichText([]ui.Span{k.span()}, style.Of(style.FontSize(k.size), style.FontWeight(style.Weight(k.weight))), 0).Width
+func (c *liveCaption) line(s session.Snapshot) (string, bool) {
+	raw := liveText(s)
+	if raw != "" && c.id == s.ID && c.raw == raw {
+		return c.text, false
 	}
-	box := ui.Row().Style(style.Width(width), style.Height(layout.LineH), style.NoShrink(true), style.Align(style.Center), style.Overflow(style.Clip)).Label(text)
-	// Centred under the row while it fits; else its end at the right edge.
-	target := width - measure(text)
-	if target > 0 {
-		target /= 2
+	text, hint := pillLine(s)
+	if c.id != s.ID || c.text != text {
+		*c = liveCaption{id: s.ID, text: text}
 	}
-	x := target
-	shown, at, spans := text, x, []ui.Span{{Text: text, Style: style.Of(style.FontSize(layout.LiveSize), style.FontWeight(style.Weight(layout.LiveWeight)), style.TextColor(ovLiveColor))}}
-	if x < 0 {
-		shown, at, spans = fadeSpans(text, -x, measure)
-		at = x + at
+	c.raw = raw
+	return text, hint
+}
+
+func (c *liveCaption) fit(width float32) {
+	if c.spans != nil && c.width == width {
+		return
 	}
+	c.measure() // Settings preview has no overlayMeasure
+	c.width = width
+	x := width - c.size.w
+	if x >= 0 {
+		c.shown, c.at = c.text, x/2
+		c.spans = []ui.Span{liveSpan(c.text, ovLiveColor)}
+		return
+	}
+	sp := liveTextKey(c.text).span()
+	c.shown, c.at, c.spans = fadeSpans(c.text, -x, func(t string) float32 {
+		if t == c.text {
+			return c.size.w
+		}
+		sp.Text = t
+		return ui.ShapeRichText([]ui.Span{sp}, sp.Style, 0).Width
+	})
+	c.at += x
+}
+
+// liveLine is centred while it fits, else scrolled so that its newest
+// words show at the right edge, sliding left as more come (180 ms,
+// Voxt's 0.2 s ease-out).
+func (c *liveCaption) liveLine(width float32, motion bool) {
+	c.fit(width)
+	box := ui.Row().Style(style.Width(width), style.Height(layout.LineH), style.NoShrink(true), style.Align(style.Center), style.Overflow(style.Clip)).Label(c.text)
 	box.Children(func() {
-		attrs := []style.Attr{style.NoWrap(true), style.NoShrink(true), style.FixedLineHeight(layout.LineH), style.X(at)}
+		attrs := []style.Attr{style.NoWrap(true), style.NoShrink(true), style.FixedLineHeight(layout.LineH), style.X(c.at)}
 		if motion {
 			attrs = append(attrs, ui.Animate(&ui.Transition{Pose: true, Animation: ui.Animation{Duration: 180 * time.Millisecond, Ease: ui.EaseOut}}))
 		}
-		ui.Spans(spans).Style(attrs...).Label(shown)
+		ui.Spans(c.spans).Style(attrs...).Label(c.shown)
 	})
 }
 
-// fadeSpans are the part of text that shows when it is scrolled off DIPs
-// to the left, measure telling how wide a part of it is: the letters past
-// the edge, where the shown part starts (from the text's start), and its
-// spans: the letters in the layout.FadeW after the edge fading in from it, the
-// rest as ovText.
+func liveSpan(text string, color style.Color) ui.Span {
+	return ui.Span{Text: text, Style: style.Of(style.FontSize(layout.LiveSize), style.FontWeight(style.Weight(layout.LiveWeight)), style.TextColor(color))}
+}
+
+// fadeSpans returns the visible suffix, its origin and the spans fading
+// in over layout.FadeW. Shape whole prefixes for kerning, but slice them
+// directly. Bisect by rune as before, keeping the widths on both sides
+// of the edge. Finding successive midpoints takes linear time overall.
 func fadeSpans(text string, off float32, measure func(string) float32) (string, float32, []ui.Span) {
-	r := []rune(text)
-	// The first letter that ends past the edge.
-	lo, hi := 0, len(r)
-	for lo < hi {
-		mid := (lo + hi) / 2
-		if measure(string(r[:mid+1])) <= off {
-			lo = mid + 1
+	if !utf8.ValidString(text) {
+		text = string([]rune(text))
+	}
+	lo := 0
+	var from, end float32
+	for n := utf8.RuneCountInString(text); n > 0; {
+		mid := lo
+		for range n/2 + 1 {
+			_, size := utf8.DecodeRuneInString(text[mid:])
+			mid += size
+		}
+		if w := measure(text[:mid]); w <= off {
+			lo, from = mid, w
+			n -= n/2 + 1
 		} else {
-			hi = mid
+			end = w
+			n /= 2
 		}
 	}
-	from := measure(string(r[:lo]))
 	var spans []ui.Span
 	i, start := lo, from-off
-	for ; i < len(r) && start < layout.FadeW; i++ {
-		end := measure(string(r[:i+1])) - off
-		mid := max(0, (start+end)/2)
-		a := min(mid/layout.FadeW, 1)
-		spans = append(spans, ui.Span{Text: string(r[i]), Style: style.Of(style.FontSize(layout.LiveSize), style.FontWeight(style.Weight(layout.LiveWeight)), style.TextColor(style.RGBA(255, 255, 255, ovLiveAlpha*(0.1+0.9*a))))})
-		start = end
+	for i < len(text) && start < layout.FadeW {
+		_, size := utf8.DecodeRuneInString(text[i:])
+		if i != lo {
+			end = measure(text[:i+size])
+		}
+		end -= off
+		a := min(max(0, (start+end)/2)/layout.FadeW, 1)
+		color := style.RGBA(255, 255, 255, ovLiveAlpha*(0.1+0.9*a))
+		spans = append(spans, liveSpan(text[i:i+size], color))
+		i, start = i+size, end
 	}
-	if i < len(r) {
-		spans = append(spans, ui.Span{Text: string(r[i:]), Style: style.Of(style.FontSize(layout.LiveSize), style.FontWeight(style.Weight(layout.LiveWeight)), style.TextColor(ovLiveColor))})
+	if i < len(text) {
+		spans = append(spans, liveSpan(text[i:], ovLiveColor))
 	}
-	return string(r[lo:]), from, spans
+	return text[lo:], from, spans
 }
 
 // liveText is the text the pill shows under it, the same in every flow

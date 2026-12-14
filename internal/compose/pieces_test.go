@@ -1,6 +1,7 @@
 package compose
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -111,6 +112,23 @@ func TestLanguagePieces(t *testing.T) {
 	}
 }
 
+// Dense same-language runs still split exactly as standalone paragraphs,
+// including the whitespace before a language switch.
+func TestLanguageRunBoundaries(t *testing.T) {
+	first := strings.Repeat("会議です。42！", 150)
+	second := strings.Repeat("Send the draft. ", 60) + "Ready?"
+	last := "三点开会。"
+	want := Pieces(first)
+	want[len(want)-1].After = "\r\n\t"
+	want = append(want, Pieces(second)...)
+	want[len(want)-1].After = "\n\n"
+	want = append(want, Piece{Text: last})
+	got := LanguagePieces(first + "\r\n\t" + second + "\n\n" + last)
+	if !slices.Equal(got, want) {
+		t.Fatalf("language run boundaries differ: got %d pieces, want %d", len(got), len(want))
+	}
+}
+
 // TestBuildParts: Transcribe of long or mixed speech gets a part per
 // piece, every one with the same system prompt and example turn;
 // Translate, Rewrite and short speech get one.
@@ -172,5 +190,45 @@ func TestJoinParts(t *testing.T) {
 		if got := JoinParts(parts, c.answers); got != c.want {
 			t.Errorf("%q: %q, want %q", c.answers, got, c.want)
 		}
+	}
+}
+
+// A draft may introduce a line break, then be replaced by a shorter
+// answer or dropped. Only a committed, non-empty answer sets the next break.
+func TestPartJoinerDraft(t *testing.T) {
+	var j PartJoiner
+	j.Append(" One. ", " ")
+	for _, tc := range []struct{ partial, want string }{
+		{"\t\u3000", "One."},
+		{" Two\n", "One. Two"},
+		{" Two\nThree ", "One.\nTwo\nThree"},
+	} {
+		if got := j.Draft(tc.partial); got != tc.want {
+			t.Errorf("draft of %q: %q, want %q", tc.partial, got, tc.want)
+		}
+	}
+	j.Append("\n", "\n\n")
+	j.Append("你好。", "\r\n")
+	if got := j.Draft("Done."); got != "One. 你好。\nDone." {
+		t.Errorf("after dropped answer: %q", got)
+	}
+}
+
+func BenchmarkLanguagePieces(b *testing.B) {
+	for _, tc := range []struct{ name, text string }{
+		{"short", "今天下午三点开会。请带上周报。"},
+		{"dense", strings.Repeat("明天开会。请带上周报。", 1000)},
+		{"paragraphs", strings.Repeat("We'll meet next week. Please bring the report.\n\n", 300)},
+		{"mixed", strings.Repeat("明天开会。请带上周报。 Let's review it. 来週です。\n", 250)},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			if joinPieces(LanguagePieces(tc.text)) != strings.TrimSpace(tc.text) {
+				b.Fatal("text changed")
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				LanguagePieces(tc.text)
+			}
+		})
 	}
 }

@@ -49,13 +49,9 @@ func (r *run) noteGate(g *vad.Gate) {
 	}
 }
 
-// modelAnalysis is the model's speech in the recording pcm (energy is
-// the energy detector's analysis of it, kept for the log's levels);
-// false without a model or when it fails.
-func (r *run) modelAnalysis(pcm []byte, energy vad.Analysis) (vad.Analysis, bool) {
-	if r.svc.VAD == nil {
-		return vad.Analysis{}, false
-	}
+// modelSegments distinguishes a successful silence decision (no segments)
+// from a model failure, which falls back to the energy detector.
+func (r *run) modelSegments(pcm []byte) ([]vad.Segment, bool) {
 	ctx, cancel := context.WithTimeout(r.ctx, vadSpeechTimeout)
 	defer cancel()
 	segs, err := r.svc.VAD.Speech(ctx, pcm, asr.SampleRate)
@@ -63,9 +59,7 @@ func (r *run) modelAnalysis(pcm []byte, energy vad.Analysis) (vad.Analysis, bool
 		if r.ctx.Err() == nil {
 			r.logf("warning", "voice activity model: %v; using the energy detector", err)
 		}
-		return vad.Analysis{}, false
+		return nil, false
 	}
-	an := vad.FromSegments(segs, len(pcm)/2, energy)
-	r.logf("info", "voice activity model: %d segments", len(an.Segments))
-	return an, true
+	return segs, true
 }

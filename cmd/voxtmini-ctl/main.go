@@ -13,6 +13,7 @@
 package main
 
 import (
+	"cmp"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -40,14 +41,8 @@ func run(args []string, home, cache string, in io.Reader, out, errOut io.Writer)
 	switch args[0] {
 	case "mcp":
 		return runMCP(args[1:], home, cache, in, out, errOut)
-	case "trigger":
-		return runTrigger(args[1:], home, cache, out, errOut)
-	case "devices":
-		return runDevices(args[1:], home, cache, out, errOut)
-	case "status":
-		return runStatus(args[1:], home, cache, out, errOut)
-	case "focus":
-		return runFocus(args[1:], home, cache, out, errOut)
+	case "trigger", "devices", "status", "focus":
+		return runControl(args[0], args[1:], ctlbridge.ControlOptions{Home: home, Cache: cache}, out, errOut)
 	default:
 		fmt.Fprintf(errOut, "voxtmini-ctl: unknown command %q\n", args[0])
 		printUsage(errOut)
@@ -95,202 +90,110 @@ func runMCP(args []string, home, cache string, in io.Reader, out, errOut io.Writ
 	return ctlbridge.RunMCPBridge(opts)
 }
 
-func runTrigger(args []string, home, cache string, out, errOut io.Writer) int {
-	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" {
-		printUsage(out)
-		return 0
-	}
-	target := strings.ToLower(strings.TrimSpace(args[0]))
-	fs := flag.NewFlagSet("trigger", flag.ContinueOnError)
+func runControl(method string, args []string, opts ctlbridge.ControlOptions, out, errOut io.Writer) int {
+	fs := flag.NewFlagSet(method, flag.ContinueOnError)
 	fs.SetOutput(errOut)
-	action := fs.String("action", "", "toggle, start, stop, or cancel")
-	device := fs.String("device", "", "microphone UID, name, or transport")
-	fallback := fs.String("fallback", "", "default or fail")
-	waitDev := fs.Int("wait-device", -1, "ms to wait for device to appear (0-3000)")
-	toLang := fs.String("to", "", "target language for translate")
-	deliver := fs.String("deliver", "", "cursor, clipboard, or card")
-	source := fs.String("source", "voxtmini-ctl", "caller identifier")
-	wait := fs.Bool("wait", false, "wait until the session ends")
-	asJSON := fs.Bool("json", false, "output JSON")
-	if err := fs.Parse(args[1:]); err != nil {
-		return 2
-	}
-
-	req := ctlbridge.ControlRequest{
-		Method:         "trigger",
-		Device:         *device,
-		Fallback:       *fallback,
-		TargetLanguage: *toLang,
-		Deliver:        *deliver,
-		Source:         *source,
-		Wait:           *wait,
-	}
-	if *waitDev >= 0 {
-		req.WaitDeviceMS = *waitDev
-		req.WaitDeviceSet = true
-	}
-	switch target {
-	case "transcribe", "translate", "rewrite":
-		req.Feature = target
-		req.Action = *action
-		if req.Action == "" {
-			req.Action = "toggle"
+	req := ctlbridge.ControlRequest{Method: method}
+	var target string
+	if method == "trigger" {
+		if len(args) == 0 || args[0] == "-h" || args[0] == "--help" {
+			printUsage(out)
+			return 0
 		}
-	case "stop":
-		req.Action = "stop"
-	case "cancel":
-		req.Action = "cancel"
-	default:
-		fmt.Fprintf(errOut, "voxtmini-ctl: unknown trigger target %q (expected transcribe, translate, rewrite, stop, or cancel)\n", target)
-		return 2
+		target, args = strings.ToLower(strings.TrimSpace(args[0])), args[1:]
+		fs.StringVar(&req.Action, "action", "", "toggle, start, stop, or cancel")
+		fs.StringVar(&req.Device, "device", "", "microphone UID, name, or transport")
+		fs.StringVar(&req.Fallback, "fallback", "", "default or fail")
+		fs.IntVar(&req.WaitDeviceMS, "wait-device", -1, "ms to wait for device to appear (0-3000)")
+		fs.StringVar(&req.TargetLanguage, "to", "", "target language for translate")
+		fs.StringVar(&req.Deliver, "deliver", "", "cursor, clipboard, or card")
+		fs.StringVar(&req.Source, "source", "voxtmini-ctl", "caller identifier")
+		fs.BoolVar(&req.Wait, "wait", false, "wait until the session ends")
 	}
-
-	resp, err := ctlbridge.CallControl(ctlbridge.ControlOptions{Home: home, Cache: cache}, req)
-	if err != nil {
-		return emitError(out, errOut, *asJSON, err)
-	}
-	if *asJSON {
-		writeJSON(out, resp)
-		if !resp.OK {
-			return 1
-		}
-		return 0
-	}
-	if !resp.OK {
-		fmt.Fprintf(errOut, "voxtmini-ctl: %s\n", resp.Error)
-		return 1
-	}
-	if resp.Text != "" {
-		fmt.Fprintln(out, resp.Text)
-		return 0
-	}
-	fmt.Fprintf(out, "%s (%s)\n", resp.State, resp.SessionID)
-	return 0
-}
-
-func runDevices(args []string, home, cache string, out, errOut io.Writer) int {
-	fs := flag.NewFlagSet("devices", flag.ContinueOnError)
-	fs.SetOutput(errOut)
 	asJSON := fs.Bool("json", false, "output JSON")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	resp, err := ctlbridge.CallControl(ctlbridge.ControlOptions{Home: home, Cache: cache}, ctlbridge.ControlRequest{Method: "devices"})
+	if method == "trigger" {
+		req.WaitDeviceSet = req.WaitDeviceMS >= 0
+		req.WaitDeviceMS = max(req.WaitDeviceMS, 0)
+		switch target {
+		case "transcribe", "translate", "rewrite":
+			req.Feature = target
+			req.Action = cmp.Or(req.Action, "toggle")
+		case "stop", "cancel":
+			req.Action = target
+		default:
+			fmt.Fprintf(errOut, "voxtmini-ctl: unknown trigger target %q (expected transcribe, translate, rewrite, stop, or cancel)\n", target)
+			return 2
+		}
+	}
+	resp, err := ctlbridge.CallControl(opts, req)
 	if err != nil {
-		return emitError(out, errOut, *asJSON, err)
+		resp = ctlbridge.ControlResponse{Error: err.Error()}
 	}
 	if *asJSON {
-		writeJSON(out, resp)
-		if !resp.OK {
-			return 1
-		}
-		return 0
+		_ = json.NewEncoder(out).Encode(resp)
+	} else if !resp.OK {
+		fmt.Fprintf(errOut, "voxtmini-ctl: %s\n", resp.Error)
+	} else {
+		printControl(out, method, resp)
 	}
 	if !resp.OK {
-		fmt.Fprintf(errOut, "voxtmini-ctl: %s\n", resp.Error)
 		return 1
-	}
-	for _, d := range resp.Devices {
-		def := ""
-		if d.Default {
-			def = " [default]"
-		}
-		tr := ""
-		if d.Transport != "" {
-			tr = " (" + d.Transport + ")"
-		}
-		fmt.Fprintf(out, "%s\t%s%s%s\n", d.ID, d.Name, tr, def)
 	}
 	return 0
 }
 
-func runStatus(args []string, home, cache string, out, errOut io.Writer) int {
-	fs := flag.NewFlagSet("status", flag.ContinueOnError)
-	fs.SetOutput(errOut)
-	asJSON := fs.Bool("json", false, "output JSON")
-	if err := fs.Parse(args); err != nil {
-		return 2
-	}
-	resp, err := ctlbridge.CallControl(ctlbridge.ControlOptions{Home: home, Cache: cache}, ctlbridge.ControlRequest{Method: "status"})
-	if err != nil {
-		return emitError(out, errOut, *asJSON, err)
-	}
-	if *asJSON {
-		writeJSON(out, resp)
-		if !resp.OK {
-			return 1
+func printControl(out io.Writer, method string, resp ctlbridge.ControlResponse) {
+	switch method {
+	case "trigger":
+		if resp.Text != "" {
+			fmt.Fprintln(out, resp.Text)
+		} else {
+			fmt.Fprintf(out, "%s (%s)\n", resp.State, resp.SessionID)
 		}
-		return 0
+	case "status":
+		if resp.Device != nil && resp.Device.Name != "" {
+			fmt.Fprintf(out, "%s (%s)\n", resp.State, resp.Device.Name)
+		} else {
+			fmt.Fprintln(out, resp.State)
+		}
+	case "devices":
+		for _, d := range resp.Devices {
+			def := ""
+			if d.Default {
+				def = " [default]"
+			}
+			tr := ""
+			if d.Transport != "" {
+				tr = " (" + d.Transport + ")"
+			}
+			fmt.Fprintf(out, "%s\t%s%s%s\n", d.ID, d.Name, tr, def)
+		}
+	case "focus":
+		printFocus(out, resp.Focus)
 	}
-	if !resp.OK {
-		fmt.Fprintf(errOut, "voxtmini-ctl: %s\n", resp.Error)
-		return 1
-	}
-	if resp.Device != nil && resp.Device.Name != "" {
-		fmt.Fprintf(out, "%s (%s)\n", resp.State, resp.Device.Name)
-		return 0
-	}
-	fmt.Fprintln(out, resp.State)
-	return 0
 }
 
-func runFocus(args []string, home, cache string, out, errOut io.Writer) int {
-	fs := flag.NewFlagSet("focus", flag.ContinueOnError)
-	fs.SetOutput(errOut)
-	asJSON := fs.Bool("json", false, "output JSON")
-	if err := fs.Parse(args); err != nil {
-		return 2
-	}
-	resp, err := ctlbridge.CallControl(ctlbridge.ControlOptions{Home: home, Cache: cache}, ctlbridge.ControlRequest{Method: "focus"})
-	if err != nil {
-		return emitError(out, errOut, *asJSON, err)
-	}
-	if *asJSON {
-		writeJSON(out, resp)
-		if !resp.OK {
-			return 1
-		}
-		return 0
-	}
-	if !resp.OK {
-		fmt.Fprintf(errOut, "voxtmini-ctl: %s\n", resp.Error)
-		return 1
-	}
-	if resp.Focus == nil {
+func printFocus(out io.Writer, focus *ctlbridge.FocusInfo) {
+	if focus == nil {
 		fmt.Fprintln(out, "not-editable")
-		return 0
+		return
 	}
 	state := "not-editable"
-	if resp.Focus.Editable {
+	if focus.Editable {
 		state = "editable"
 	}
-	app := resp.Focus.App
-	if app == "" {
-		app = resp.Focus.BundleID
-	}
+	app := cmp.Or(focus.App, focus.BundleID)
 	switch {
-	case app != "" && resp.Focus.Role != "":
-		fmt.Fprintf(out, "%s\t%s (%s)\n", state, app, resp.Focus.Role)
+	case app != "" && focus.Role != "":
+		fmt.Fprintf(out, "%s\t%s (%s)\n", state, app, focus.Role)
 	case app != "":
 		fmt.Fprintf(out, "%s\t%s\n", state, app)
-	case resp.Focus.Role != "":
-		fmt.Fprintf(out, "%s\t%s\n", state, resp.Focus.Role)
+	case focus.Role != "":
+		fmt.Fprintf(out, "%s\t%s\n", state, focus.Role)
 	default:
 		fmt.Fprintln(out, state)
 	}
-	return 0
-}
-
-func emitError(out, errOut io.Writer, asJSON bool, err error) int {
-	if asJSON {
-		writeJSON(out, ctlbridge.ControlResponse{OK: false, Error: err.Error()})
-		return 1
-	}
-	fmt.Fprintf(errOut, "voxtmini-ctl: %v\n", err)
-	return 1
-}
-
-func writeJSON(w io.Writer, v any) {
-	b, _ := json.Marshal(v)
-	_, _ = w.Write(append(b, '\n'))
 }

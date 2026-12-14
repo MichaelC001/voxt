@@ -225,15 +225,11 @@ func (a *app) historyDeleteDialog() {
 		return
 	}
 	delSig := bindSig(a, &h.delAsk)
-	dialogFrame("hist-del", delSig, i18n.T("Delete this entry?"), "", 420, func() {
+	a.dialogFrame("hist-del", delSig, i18n.T("Delete this entry?"), "", 420, func() {
 		ui.Text(i18n.T("Its texts and its recording are deleted. This cannot be undone."))
 	}, func() {
 		ui.Spacer()
-		ui.Button(i18n.T("Cancel")).Key("hist-del-cancel").AutoFocus().OnClick(func() {
-			h.delAsk = false
-			delSig.Set(false)
-			a.bump()
-		})
+		ui.Button(i18n.T("Cancel")).Key("hist-del-cancel").AutoFocus().OnClick(a.dismissDialog(&h.delAsk))
 		recordButton(i18n.T("Delete")).Key("hist-del-ok").OnClick(func() {
 			h.delAsk = false
 			delSig.Set(false)

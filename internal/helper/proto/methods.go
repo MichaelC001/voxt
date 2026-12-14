@@ -1,5 +1,7 @@
 package proto
 
+import "github.com/hehehai/VoxtMini/internal/envelope"
+
 // Methods. The shapes follow Auralink's spikes on a Mac (its
 // research/spikes.md): the helper records, watches the keyboard, reads and
 // writes text in the app in front, reads browser URLs and mutes the
@@ -117,57 +119,10 @@ type LogParams struct {
 	Job     string `json:"job,omitempty"`
 }
 
-// ParamsFor returns a new value of the params type of method, or nil for
-// an unknown method. ResultFor does the same for results. The fake helper
-// and the fixture tests use them.
+// ParamsFor and ResultFor allocate the requested payload for the fakes
+// and fixture tests. Unknown methods and notification results return nil.
 func ParamsFor(method string) any {
 	switch method {
-	case MethodHello:
-		return new(HelloParams)
-	case MethodShutdown, MethodCaptureDevices, MethodPermissionsStatus, MethodHotkeyStatus, MethodAppFrontmost, MethodTextFocus:
-		return new(Empty)
-	case MethodJobCancel:
-		return new(CancelParams)
-	case MethodPermissionsRequest:
-		return new(PermissionsRequestParams)
-	case MethodCaptureStart:
-		return new(CaptureParams)
-	case MethodCaptureStop:
-		return new(CaptureStopParams)
-	case MethodHotkeyConfigure:
-		return new(HotkeyConfigureParams)
-	case MethodTextSelection:
-		return new(SelectionParams)
-	case MethodTextPaste:
-		return new(PasteParams)
-	case MethodBrowserURL:
-		return new(BrowserURLParams)
-	case MethodAppList:
-		return new(AppListParams)
-	case MethodAppConfigure:
-		return new(AppConfigureParams)
-	case MethodAppIcons:
-		return new(AppIconsParams)
-	case MethodOutputWatch:
-		return new(OutputWatchParams)
-	case MethodOutputMute:
-		return new(OutputMuteParams)
-	case MethodOutputRelease:
-		return new(OutputReleaseParams)
-	case MethodOutputRecover:
-		return new(OutputRecoverParams)
-	case MethodAppleStatus:
-		return new(AppleStatusParams)
-	case MethodAppleInstall:
-		return new(AppleInstallParams)
-	case MethodAppleSpeech:
-		return new(AppleSpeechParams)
-	case MethodAppleSpeechAudio:
-		return new(AppleAudioParams)
-	case MethodAppleSpeechFinish:
-		return new(AppleJobParams)
-	case MethodAppleChat:
-		return new(AppleChatParams)
 	case MethodAppleProgress:
 		return new(AppleProgressParams)
 	case MethodAppleStarted:
@@ -199,58 +154,69 @@ func ParamsFor(method string) any {
 	case MethodLog:
 		return new(LogParams)
 	}
-	return nil
+	return requestPayload(method, false)
 }
 
-// ResultFor: see ParamsFor.
-func ResultFor(method string) any {
+func ResultFor(method string) any { return requestPayload(method, true) }
+
+func requestPayload(method string, result bool) any {
 	switch method {
 	case MethodHello:
-		return new(HelloResult)
-	case MethodShutdown, MethodAppConfigure, MethodAppleSpeechAudio, MethodAppleSpeechFinish:
-		return new(Empty)
+		return envelope.Payload[HelloParams, HelloResult](result)
+	case MethodShutdown:
+		return envelope.Payload[Empty, Empty](result)
+	case MethodAppConfigure:
+		return envelope.Payload[AppConfigureParams, Empty](result)
+	case MethodAppleSpeechAudio:
+		return envelope.Payload[AppleAudioParams, Empty](result)
+	case MethodAppleSpeechFinish:
+		return envelope.Payload[AppleJobParams, Empty](result)
 	case MethodJobCancel:
-		return new(CancelResult)
-	case MethodPermissionsStatus, MethodPermissionsRequest:
-		return new(PermissionsResult)
+		return envelope.Payload[CancelParams, CancelResult](result)
+	case MethodPermissionsStatus:
+		return envelope.Payload[Empty, PermissionsResult](result)
+	case MethodPermissionsRequest:
+		return envelope.Payload[PermissionsRequestParams, PermissionsResult](result)
 	case MethodCaptureDevices:
-		return new(DevicesResult)
+		return envelope.Payload[Empty, DevicesResult](result)
 	case MethodCaptureStart:
-		return new(CaptureResult)
+		return envelope.Payload[CaptureParams, CaptureResult](result)
 	case MethodCaptureStop:
-		return new(CaptureStopResult)
-	case MethodHotkeyConfigure, MethodHotkeyStatus:
-		return new(HotkeyStatus)
+		return envelope.Payload[CaptureStopParams, CaptureStopResult](result)
+	case MethodHotkeyConfigure:
+		return envelope.Payload[HotkeyConfigureParams, HotkeyStatus](result)
+	case MethodHotkeyStatus:
+		return envelope.Payload[Empty, HotkeyStatus](result)
 	case MethodAppFrontmost:
-		return new(App)
+		return envelope.Payload[Empty, App](result)
 	case MethodTextFocus:
-		return new(FocusResult)
+		return envelope.Payload[Empty, FocusResult](result)
 	case MethodTextSelection:
-		return new(SelectionResult)
+		return envelope.Payload[SelectionParams, SelectionResult](result)
 	case MethodTextPaste:
-		return new(PasteResult)
+		return envelope.Payload[PasteParams, PasteResult](result)
 	case MethodBrowserURL:
-		return new(BrowserURLResult)
+		return envelope.Payload[BrowserURLParams, BrowserURLResult](result)
 	case MethodAppList:
-		return new(AppListResult)
+		return envelope.Payload[AppListParams, AppListResult](result)
 	case MethodAppIcons:
-		return new(AppIconsResult)
+		return envelope.Payload[AppIconsParams, AppIconsResult](result)
 	case MethodOutputWatch:
-		return new(OutputState)
+		return envelope.Payload[OutputWatchParams, OutputState](result)
 	case MethodOutputMute:
-		return new(OutputMuteResult)
+		return envelope.Payload[OutputMuteParams, OutputMuteResult](result)
 	case MethodOutputRelease:
-		return new(OutputReleaseResult)
+		return envelope.Payload[OutputReleaseParams, OutputReleaseResult](result)
 	case MethodOutputRecover:
-		return new(OutputRecoverResult)
+		return envelope.Payload[OutputRecoverParams, OutputRecoverResult](result)
 	case MethodAppleStatus:
-		return new(AppleStatus)
+		return envelope.Payload[AppleStatusParams, AppleStatus](result)
 	case MethodAppleInstall:
-		return new(AppleInstallResult)
+		return envelope.Payload[AppleInstallParams, AppleInstallResult](result)
 	case MethodAppleSpeech:
-		return new(AppleSpeechResult)
+		return envelope.Payload[AppleSpeechParams, AppleSpeechResult](result)
 	case MethodAppleChat:
-		return new(AppleChatResult)
+		return envelope.Payload[AppleChatParams, AppleChatResult](result)
 	}
 	return nil
 }

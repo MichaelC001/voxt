@@ -88,19 +88,27 @@ func sse(events ...string) http.HandlerFunc {
 	}
 }
 
-func oaPreset(base string) Preset {
-	p, _ := LookupPreset("openai")
-	p.BaseURL = base
-	return p
+func mustBackend(t *testing.T, cfg ProviderConfig, client *http.Client, secrets Secrets) Backend {
+	t.Helper()
+	b, err := NewBackend(cfg, client, secrets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
 }
 
-func keys() StaticSecrets {
-	return StaticSecrets{"llm.openai": "sk-test", "llm.anthropic": "ak-test", "llm.groq": "gk"}
+func (f *fake) backend(cfg ProviderConfig) Backend {
+	f.t.Helper()
+	cfg.BaseURL = f.srv.URL
+	return mustBackend(f.t, cfg, f.srv.Client(), StaticSecrets{
+		"llm.openai": "sk-test", "llm.anthropic": "ak-test", "llm.zhipu": "zk",
+		"llm.dashscope": "dk", "llm.volcengine": "vk", "llm.xai": "xk",
+	})
 }
 
 func TestOpenAIChatNonStreaming(t *testing.T) {
 	f := newFake(t, jsonReply(200, oaText("hola")))
-	c := &Client{Backend: NewOpenAI(oaPreset(f.srv.URL), f.srv.Client(), keys())}
+	c := &Client{Backend: f.backend(ProviderConfig{ID: "openai"})}
 	resp, err := c.Chat(context.Background(), Request{
 		Model:       "gpt-x",
 		Messages:    []Message{{Role: System, Content: "sys"}, {Role: User, Content: "hello"}},
@@ -138,7 +146,7 @@ func TestOpenAIStreaming(t *testing.T) {
 		"data: [DONE]\n\n",
 	))
 	var deltas []string
-	c := &Client{Backend: NewOpenAI(oaPreset(f.srv.URL), f.srv.Client(), keys())}
+	c := &Client{Backend: f.backend(ProviderConfig{ID: "openai"})}
 	resp, err := c.Chat(context.Background(), Request{Messages: []Message{{Role: User, Content: "hi"}}, OnDelta: func(s string) { deltas = append(deltas, s) }})
 	if err != nil {
 		t.Fatal(err)
@@ -158,7 +166,7 @@ func TestOpenAIStreamOptionsAndTemperatureRelaxed(t *testing.T) {
 		jsonReply(400, map[string]any{"error": map[string]any{"message": "Unsupported value: 'temperature' does not support 0.3"}}),
 		sse(`data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}`+"\n\n", "data: [DONE]\n\n"),
 	)
-	c := &Client{Backend: NewOpenAI(oaPreset(f.srv.URL), f.srv.Client(), keys())}
+	c := &Client{Backend: f.backend(ProviderConfig{ID: "openai"})}
 	resp, err := c.Chat(context.Background(), Request{Messages: []Message{{Role: User, Content: "hi"}}, Temperature: F64(0.3), OnDelta: func(string) {}})
 	if err != nil {
 		t.Fatal(err)
@@ -174,7 +182,7 @@ func TestOpenAIStreamOptionsAndTemperatureRelaxed(t *testing.T) {
 
 func TestOpenAIStreamTruncated(t *testing.T) {
 	f := newFake(t, sse(`data: {"choices":[{"delta":{"content":"par"}}]}`+"\n\n"))
-	c := &Client{Backend: NewOpenAI(oaPreset(f.srv.URL), f.srv.Client(), keys()), Sleep: noSleep}
+	c := &Client{Backend: f.backend(ProviderConfig{ID: "openai"}), Sleep: noSleep}
 	_, err := c.Chat(context.Background(), Request{Messages: []Message{{Role: User, Content: "hi"}}, OnDelta: func(string) {}})
 	if Code(err) != CodeNetwork {
 		t.Fatalf("err %v", err)
@@ -203,7 +211,7 @@ func TestHTTPErrorMapping(t *testing.T) {
 	}
 	for _, tc := range cases {
 		f := newFake(t, jsonReply(tc.status, tc.body))
-		c := &Client{Backend: NewOpenAI(oaPreset(f.srv.URL), f.srv.Client(), keys()), Retry: RetryPolicy{MaxAttempts: 1}}
+		c := &Client{Backend: f.backend(ProviderConfig{ID: "openai"}), Retry: RetryPolicy{MaxAttempts: 1}}
 		_, err := c.Chat(context.Background(), Request{Model: "x", Messages: []Message{{Role: User, Content: "x"}}})
 		var e *Error
 		if !errors.As(err, &e) || e.Code != tc.code || e.Retryable != tc.retry {
@@ -219,11 +227,12 @@ func TestNetworkErrors(t *testing.T) {
 	ln, _ := net.Listen("tcp", "127.0.0.1:0")
 	addr := ln.Addr().String()
 	ln.Close()
-	p, _ := ProviderConfig{ID: "relay", Preset: "custom", BaseURL: "http://" + addr + "/v1", Model: "m"}.Resolve()
-	if !p.Local {
+	cfg := ProviderConfig{ID: "relay", Preset: "custom", BaseURL: "http://" + addr + "/v1", Model: "m"}
+	b := mustBackend(t, cfg, nil, nil)
+	if !b.Info().Local {
 		t.Fatal("loopback should be local")
 	}
-	c := &Client{Backend: NewOpenAI(p, nil, nil), Sleep: noSleep}
+	c := &Client{Backend: b, Sleep: noSleep}
 	_, err := c.Chat(context.Background(), Request{Messages: []Message{{Role: User, Content: "x"}}})
 	var e *Error
 	if !errors.As(err, &e) || e.Code != CodeNetwork || e.Retryable || e.Params["provider"] != "relay" {
@@ -242,7 +251,7 @@ func TestHTTPTimeoutAndCancel(t *testing.T) {
 		case <-r.Context().Done():
 		}
 	})
-	c := &Client{Backend: NewOpenAI(oaPreset(f.srv.URL), f.srv.Client(), keys()), Timeout: 50 * time.Millisecond, Sleep: noSleep, Retry: RetryPolicy{MaxAttempts: 2}}
+	c := &Client{Backend: f.backend(ProviderConfig{ID: "openai"}), Timeout: 50 * time.Millisecond, Sleep: noSleep, Retry: RetryPolicy{MaxAttempts: 2}}
 	_, err := c.Chat(context.Background(), Request{Messages: []Message{{Role: User, Content: "x"}}})
 	if Code(err) != CodeTimeout || calls.Load() != 2 {
 		t.Fatalf("err %v calls %d", err, calls.Load())
@@ -265,7 +274,7 @@ func TestCancelMidStream(t *testing.T) {
 		<-r.Context().Done()
 	})
 	ctx, cancel := context.WithCancel(context.Background())
-	c := &Client{Backend: NewOpenAI(oaPreset(f.srv.URL), f.srv.Client(), keys())}
+	c := &Client{Backend: f.backend(ProviderConfig{ID: "openai"})}
 	_, err := c.Chat(ctx, Request{Messages: []Message{{Role: User, Content: "x"}}, OnDelta: func(string) { cancel() }})
 	if Code(err) != CodeCancelled {
 		t.Fatalf("err %v", err)
@@ -273,25 +282,45 @@ func TestCancelMidStream(t *testing.T) {
 }
 
 func TestNoKey(t *testing.T) {
-	c := &Client{Backend: NewOpenAI(oaPreset("http://127.0.0.1:1"), nil, StaticSecrets{})}
+	c := &Client{Backend: mustBackend(t, ProviderConfig{ID: "openai", BaseURL: "http://127.0.0.1:1"}, nil, StaticSecrets{})}
 	_, err := c.Chat(context.Background(), Request{Messages: []Message{{Role: User, Content: "x"}}})
 	if Code(err) != CodeNoKey {
 		t.Fatalf("err %v", err)
 	}
 	// A keyless custom server: no Authorization header; a stored key is sent.
 	f := newFake(t, jsonReply(200, oaText("x")))
-	p, _ := ProviderConfig{ID: "custom", BaseURL: f.srv.URL, Model: "qwen"}.Resolve()
-	c = &Client{Backend: NewOpenAI(p, f.srv.Client(), StaticSecrets{})}
+	cfg := ProviderConfig{ID: "custom", BaseURL: f.srv.URL, Model: "qwen"}
+	c = &Client{Backend: mustBackend(t, cfg, f.srv.Client(), StaticSecrets{})}
 	if _, err := c.Chat(context.Background(), Request{Messages: []Message{{Role: User, Content: "x"}}}); err != nil {
 		t.Fatal(err)
 	}
-	c = &Client{Backend: NewOpenAI(p, f.srv.Client(), StaticSecrets{"llm.custom": "lm-key"})}
+	c = &Client{Backend: mustBackend(t, cfg, f.srv.Client(), StaticSecrets{"llm.custom": "lm-key"})}
 	if _, err := c.Chat(context.Background(), Request{Messages: []Message{{Role: User, Content: "x"}}}); err != nil {
 		t.Fatal(err)
 	}
 	rs := f.requests()
 	if rs[0].Header.Get("Authorization") != "" || rs[1].Header.Get("Authorization") != "Bearer lm-key" {
 		t.Fatalf("auth %q %q", rs[0].Header.Get("Authorization"), rs[1].Header.Get("Authorization"))
+	}
+}
+
+func TestBackendKeyScope(t *testing.T) {
+	for id, name := range map[string]string{"moonshot-intl": "llm.moonshot", "custom-2": "llm.custom-2"} {
+		cfg := ProviderConfig{ID: id, BaseURL: "http://127.0.0.1:1"}
+		if id == "custom-2" {
+			cfg.Preset = "custom"
+		}
+		b, err := NewBackendWithKey(cfg, nil, "test")
+		if err != nil {
+			t.Fatal(err)
+		}
+		secrets := b.(*httpTransport).secrets
+		if key, err := secrets.Secret(t.Context(), name); err != nil || key != "test" {
+			t.Fatalf("%s: key not bound to %s", id, name)
+		}
+		if _, err := secrets.Secret(t.Context(), "llm.other"); err != ErrNoSecret {
+			t.Fatalf("%s: key available outside %s", id, name)
+		}
 	}
 }
 
@@ -304,8 +333,8 @@ func TestProxyInjection(t *testing.T) {
 	defer proxy.Close()
 	pu, _ := url.Parse(proxy.URL)
 	client := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(pu)}}
-	p, _ := ProviderConfig{ID: "custom", BaseURL: "http://llm.localhost/v1", Model: "m"}.Resolve()
-	c := &Client{Backend: NewOpenAI(p, client, nil)}
+	cfg := ProviderConfig{ID: "custom", BaseURL: "http://llm.localhost/v1", Model: "m"}
+	c := &Client{Backend: mustBackend(t, cfg, client, nil)}
 	resp, err := c.Chat(context.Background(), Request{Messages: []Message{{Role: User, Content: "x"}}})
 	if err != nil || resp.Text != "via proxy" {
 		t.Fatalf("%v %+v", err, resp)
@@ -320,9 +349,7 @@ func TestOpenAIJSONModes(t *testing.T) {
 	schema.Name = "thing"
 	for _, mode := range []JSONMode{JSONSchemaMode, JSONObjectMode, JSONPromptMode} {
 		f := newFake(t, jsonReply(200, oaText(`{"a":"x"}`)))
-		p := oaPreset(f.srv.URL)
-		p.JSONMode = mode
-		c := &Client{Backend: NewOpenAI(p, f.srv.Client(), keys())}
+		c := &Client{Backend: f.backend(ProviderConfig{ID: "openai", JSONMode: mode})}
 		var out struct{ A string }
 		resp, err := c.JSON(context.Background(), Request{Messages: []Message{{Role: User, Content: "x"}}, Schema: schema}, &out, 0)
 		if err != nil || out.A != "x" || string(resp.JSON) != `{"a":"x"}` {
@@ -359,8 +386,7 @@ func TestAnthropic(t *testing.T) {
 		"stop_reason": "end_turn",
 		"usage":       map[string]any{"input_tokens": 9, "output_tokens": 3},
 	}))
-	p, _ := ProviderConfig{ID: "anthropic", BaseURL: f.srv.URL}.Resolve()
-	c := &Client{Backend: NewAnthropic(p, f.srv.Client(), keys())}
+	c := &Client{Backend: f.backend(ProviderConfig{ID: "anthropic"})}
 	resp, err := c.Chat(context.Background(), Request{Messages: []Message{
 		{Role: System, Content: "be brief"}, {Role: User, Content: "a"}, {Role: User, Content: "b"},
 	}, Temperature: F64(1.5)})
@@ -380,6 +406,31 @@ func TestAnthropic(t *testing.T) {
 	}
 }
 
+func TestJSONSystemTurns(t *testing.T) {
+	messages := []Message{{System, "first"}, {User, "one"}, {System, "second"}, {User, "two"}}
+	req := Request{Messages: messages, Format: FormatJSON}
+	const system = "first\n\nReply with a single JSON value only: no prose, no Markdown fences.\n\nsecond"
+
+	f := newFake(t, jsonReply(200, map[string]any{}))
+	b := f.backend(ProviderConfig{ID: "anthropic", JSONMode: JSONSchemaMode, Headers: map[string]string{"anthropic-version": "custom"}})
+	if _, err := b.Chat(t.Context(), req); err != nil {
+		t.Fatal(err)
+	}
+	r := f.requests()[0]
+	if b.Info().JSONMode != JSONPromptMode || r.Header.Get("anthropic-version") != "custom" || r.Body["system"] != system || len(r.Body["messages"].([]any)) != 1 {
+		t.Fatalf("Anthropic: %+v %+v", b.Info(), r)
+	}
+
+	f = newFake(t, jsonReply(200, rsText("{}")))
+	if _, err := f.responses(ProviderConfig{}).Chat(t.Context(), req); err != nil {
+		t.Fatal(err)
+	}
+	body := f.requests()[0].Body
+	if body["instructions"] != system || len(body["input"].([]any)) != 2 || messages[0].Content != "first" {
+		t.Fatalf("Responses: %v; original messages: %v", body, messages)
+	}
+}
+
 func TestAnthropicStream(t *testing.T) {
 	f := newFake(t, sse(
 		"event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"model\":\"claude-x\",\"usage\":{\"input_tokens\":5,\"output_tokens\":1}}}\n\n",
@@ -389,9 +440,8 @@ func TestAnthropicStream(t *testing.T) {
 		"event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"max_tokens\"},\"usage\":{\"output_tokens\":4}}\n\n",
 		"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
 	))
-	p, _ := ProviderConfig{ID: "anthropic", BaseURL: f.srv.URL}.Resolve()
 	var got strings.Builder
-	c := &Client{Backend: NewAnthropic(p, f.srv.Client(), keys())}
+	c := &Client{Backend: f.backend(ProviderConfig{ID: "anthropic"})}
 	resp, err := c.Chat(context.Background(), Request{Messages: []Message{{Role: User, Content: "a"}}, OnDelta: func(s string) { got.WriteString(s) }})
 	if err != nil {
 		t.Fatal(err)
@@ -401,8 +451,7 @@ func TestAnthropicStream(t *testing.T) {
 	}
 	// An error event mid-stream.
 	f2 := newFake(t, sse("event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}\n\n"))
-	p.BaseURL = f2.srv.URL
-	c = &Client{Backend: NewAnthropic(p, f2.srv.Client(), keys()), Retry: RetryPolicy{MaxAttempts: 1}}
+	c = &Client{Backend: f2.backend(ProviderConfig{ID: "anthropic"}), Retry: RetryPolicy{MaxAttempts: 1}}
 	_, err = c.Chat(context.Background(), Request{Messages: []Message{{Role: User, Content: "a"}}, OnDelta: func(string) {}})
 	if Code(err) != CodeOverloaded {
 		t.Fatalf("err %v", err)
@@ -422,7 +471,7 @@ func TestModels(t *testing.T) {
 		if err != nil {
 			return nil, err
 		}
-		return b.(*OpenAI).Models(context.Background())
+		return b.(ModelLister).Models(context.Background())
 	}
 	ms, err := models(ProviderConfig{ID: "gemini", BaseURL: f.srv.URL})
 	if err != nil || len(ms) != 2 || ms[0].ID != "gemini-2.5-flash" || ms[1].ContextLength != 8192 {
@@ -440,8 +489,7 @@ func TestModels(t *testing.T) {
 	}
 	// Anthropic list.
 	f2 := newFake(t, jsonReply(200, map[string]any{"data": []any{map[string]any{"id": "claude-a"}}}))
-	p, _ := ProviderConfig{ID: "anthropic", BaseURL: f2.srv.URL}.Resolve()
-	ms, err = NewAnthropic(p, f2.srv.Client(), keys()).Models(context.Background())
+	ms, err = f2.backend(ProviderConfig{ID: "anthropic"}).(ModelLister).Models(context.Background())
 	if err != nil || len(ms) != 1 || ms[0].ID != "claude-a" || f2.requests()[0].Header.Get("x-api-key") != "ak-test" {
 		t.Fatalf("%v %v", err, ms)
 	}

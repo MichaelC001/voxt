@@ -42,6 +42,7 @@ func entryRawCopy(e store.Entry) string {
 func (a *app) entryMenu(row ui.Element, e store.Entry, keys bool, details func()) {
 	text, raw := entryCopyText(e), entryRawCopy(e)
 	row.ContextMenu(func(m *ui.Menu) {
+		m.Style(a.popupMotion())
 		cp := m.Item(i18n.T("Copy")).Disabled(text == "")
 		if keys {
 			cp.Shortcut(ui.Cmd, ui.KeyC)
@@ -74,25 +75,37 @@ func (a *app) entryMenu(row ui.Element, e store.Entry, keys bool, details func()
 			a.askDeleteEntry(e.ID)
 		})
 	})
-	if !keys {
-		return
+	if keys {
+		a.entryKeys(row, func() *store.Entry { return &e })
 	}
-	// On macOS the Edit menu's Copy takes ⌘C: it comes as the "copy" command.
-	row.ObserveInput(func(ev ui.InputEvent) {
-		if ev.Kind == ui.InputCommand && ev.Text == "copy" && text != "" {
-			a.copyEntry(text)
-		}
-	})
-	row.OnKey(func(k ui.KeyEvent) bool {
-		switch {
-		case k.Mods == ui.Cmd && k.Key == ui.KeyC:
-			if text != "" {
+}
+
+// A focused row and the list itself (the last row clicked) take the same
+// shortcuts. On macOS the Edit menu can send Copy as a command instead.
+func (a *app) entryKeys(target ui.Element, entry func() *store.Entry) {
+	copyText := func() bool {
+		if e := entry(); e != nil {
+			if text := entryCopyText(*e); text != "" {
 				a.copyEntry(text)
 				return true
 			}
+		}
+		return false
+	}
+	target.ObserveInput(func(ev ui.InputEvent) {
+		if ev.Kind == ui.InputCommand && ev.Text == "copy" {
+			copyText()
+		}
+	})
+	target.OnKey(func(k ui.KeyEvent) bool {
+		switch {
+		case k.Mods == ui.Cmd && k.Key == ui.KeyC:
+			return copyText()
 		case k.Mods == 0 && (k.Key == ui.KeyBackspace || k.Key == ui.KeyDelete):
-			a.askDeleteEntry(e.ID)
-			return true
+			if e := entry(); e != nil {
+				a.askDeleteEntry(e.ID)
+				return true
+			}
 		}
 		return false
 	})

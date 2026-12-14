@@ -75,43 +75,31 @@ func Resolve(r Rules, ctx Context, feature string) Match {
 			m.Host = addr.Host
 		}
 	}
-	var live []Group
-	for _, g := range r.Groups {
-		if g.Enabled && g.Features.Has(feature) {
-			live = append(live, g)
+	// Remember the first matching app as a fallback. Any matching site
+	// outranks it, with earlier groups winning ties on specificity.
+	best, rank := -1, -1
+	for i, g := range r.Groups {
+		if !g.Enabled || !g.Features.Has(feature) {
+			continue
 		}
-	}
-	// 1. The most specific URL rule, then the earlier group.
-	if hasAddr {
-		best, bestRank := -1, -1
-		pattern := ""
-		for i, g := range live {
+		if best < 0 && g.HasApp(ctx.App.BundleID) {
+			best, m.Source = i, SourceApp
+			if !ctx.Browser {
+				break
+			}
+			m.Source = SourceBrowserApp
+		}
+		if hasAddr {
 			for _, p := range g.URLs {
-				if !MatchPattern(p, addr) {
-					continue
-				}
-				if s := specificity(p); s > bestRank {
-					best, bestRank, pattern = i, s, p
+				if score := matchRank(p, addr); score > rank {
+					best, rank, m.Pattern, m.Source = i, score, p, SourceURL
 				}
 			}
-		}
-		if best >= 0 {
-			g := live[best]
-			m.Source, m.Group, m.Pattern = SourceURL, &g, pattern
-			return m
 		}
 	}
-	// 2 and 3. The group the app is a member of.
-	for _, g := range live {
-		if g.HasApp(ctx.App.BundleID) {
-			g := g
-			m.Group = &g
-			m.Source = SourceApp
-			if ctx.Browser {
-				m.Source = SourceBrowserApp
-			}
-			return m
-		}
+	if best >= 0 {
+		g := r.Groups[best]
+		m.Group = &g
 	}
 	return m
 }
@@ -162,7 +150,7 @@ func Browsers(custom []settings.Browser) []Browser {
 	out := append([]Browser(nil), Builtin...)
 	for _, b := range custom {
 		id := strings.TrimSpace(b.BundleID)
-		if id == "" || builtin(id) || hasBrowser(out, id) {
+		if id == "" || hasBrowser(out, id) {
 			continue
 		}
 		name := strings.TrimSpace(b.Name)
@@ -196,13 +184,19 @@ func IsBrowser(bundleID string, custom []settings.Browser) bool {
 	if bundleID == "" {
 		return false
 	}
-	return hasBrowser(Browsers(custom), bundleID)
+	if IsBuiltin(bundleID) {
+		return true
+	}
+	for _, b := range custom {
+		if strings.EqualFold(strings.TrimSpace(b.BundleID), bundleID) {
+			return true
+		}
+	}
+	return false
 }
 
 // IsBuiltin reports whether bundleID is a built-in browser.
-func IsBuiltin(bundleID string) bool { return builtin(bundleID) }
-
-func builtin(id string) bool { return hasBrowser(Builtin, id) }
+func IsBuiltin(id string) bool { return hasBrowser(Builtin, id) }
 
 func hasBrowser(bs []Browser, id string) bool {
 	for _, b := range bs {

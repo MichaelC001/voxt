@@ -26,6 +26,16 @@ type Compacted struct {
 // than LongGapMS to GapKeepMS. pcm must be the recording a describes
 // (segments past its end are clipped); rate <= 0 is DefaultRate.
 func Compact(pcm []byte, rate int, a Analysis, p Params) Compacted {
+	return compact(pcm, rate, a, p, false)
+}
+
+// CompactInPlace is like Compact but writes the trimmed audio into the
+// start of pcm. The caller must own pcm and use the returned PCM slice.
+func CompactInPlace(pcm []byte, rate int, a Analysis, p Params) Compacted {
+	return compact(pcm, rate, a, p, true)
+}
+
+func compact(pcm []byte, rate int, a Analysis, p Params, inPlace bool) Compacted {
 	if rate <= 0 {
 		rate = DefaultRate
 	}
@@ -46,12 +56,22 @@ func Compact(pcm []byte, rate int, a Analysis, p Params) Compacted {
 	}
 	kept := 0
 	for _, s := range spans {
+		// append handles overlap within a span, but a previous copy or
+		// fade must not overwrite samples we have yet to read.
+		if kept > s.Start {
+			inPlace = false
+		}
 		kept += s.End - s.Start
 	}
 	if n-kept < ms(p.MinSavingMS) {
 		return orig
 	}
-	out := make([]byte, 0, kept*2)
+	var out []byte
+	if inPlace {
+		out = pcm[: 0 : kept*2]
+	} else {
+		out = make([]byte, 0, kept*2)
+	}
 	fade := max(ms(fadeMS), 1)
 	for _, s := range spans {
 		at := len(out) / 2

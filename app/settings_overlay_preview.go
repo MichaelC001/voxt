@@ -166,7 +166,7 @@ func (a *app) overlayStage() {
 		}
 		stageW := func() float32 { return max(width()/scale(), ovStageW) }
 		stage := ui.Box().Key("ov-preview-stage").Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Width(stageW), style.Height(ovStageH), style.Origin(0, 0), style.Scale(scale))
-		stage.Children(func() {
+		stage.Style(a.fades.settingsTab.show(itoa(f.preview))).Children(func() {
 			// The overlay's theme without its Background: Themed paints
 			// it (the dark theme's) over the desktop picture.
 			ui.Themed(overlayTheme()).Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.Transparent)).Children(func() {

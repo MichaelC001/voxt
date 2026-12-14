@@ -8,7 +8,7 @@ import (
 // app is VoxtMini's UI state: the view state of every page, and handles
 // to the domain (the library, the helper). Every field is read and
 // written on the main thread: work on other goroutines reaches it through
-// post.
+// post or dispatch.
 //
 // Each area keeps its fields in a struct of its own, embedded here, in the
 // file of its area (docs/architecture.md):
@@ -102,7 +102,12 @@ type app struct {
 	integrationsState
 }
 
+// newApp keeps logs in memory for tests, smoke runs and screenshots.
 func newApp(lib *library, h *helperHost) *app {
+	return newAppWithLogs(lib, h, "")
+}
+
+func newAppWithLogs(lib *library, h *helperHost, logDir string) *app {
 	a := &app{
 		lib:        lib,
 		rev:        ui.NewSignal[uint64](0),
@@ -115,7 +120,7 @@ func newApp(lib *library, h *helperHost) *app {
 	}
 	a.connectEvents() // events.go: who hears of sessions and the history
 	a.helperLink.host = h
-	a.openShell(lib)
+	a.openShell(lib, logDir)
 	a.openPermissions()
 	a.openFamily()          // family.go: before the models, whose library is the family's
 	a.openModels()          // models_page.go
@@ -184,6 +189,19 @@ func bindSig[T comparable](a *app, ptr *T) *ui.Signal[T] {
 	return sig
 }
 
+// dispatch runs fn on the main thread without bumping either view.
+// Use post unless fn handles its own redraws.
+func (a *app) dispatch(fn func()) {
+	switch {
+	case a.win != nil:
+		a.win.Update(fn)
+	case a.postQueue != nil:
+		a.postQueue(fn)
+	default:
+		fn()
+	}
+}
+
 // post runs fn on the main thread and redraws; directly in tests.
 // fn may set liveOnlyPost: it changed only live parts, so liveRev
 // redraws them, not the window (live.go).
@@ -196,25 +214,20 @@ func (a *app) post(fn func()) {
 		}
 		a.bump()
 	}
-	run := func() {
-		fn()
-		redraw()
-	}
-	if a.win == nil {
-		if a.postQueue != nil {
-			a.postQueue(run)
-			return
-		}
-		fn()
-		if a.uiCtx != nil {
-			a.uiCtx.Post(redraw)
-		}
-		if a.ovCtx != nil {
-			a.ovCtx.Post(a.bumpOverlay)
-		}
+	if a.win != nil || a.postQueue != nil {
+		a.dispatch(func() {
+			fn()
+			redraw()
+		})
 		return
 	}
-	a.win.Update(run)
+	fn()
+	if a.uiCtx != nil {
+		a.uiCtx.Post(redraw)
+	}
+	if a.ovCtx != nil {
+		a.ovCtx.Post(a.bumpOverlay)
+	}
 }
 
 // async runs fn on a goroutine; in tests (no window) at once, so that
@@ -245,6 +258,7 @@ func (a *app) toast(msg string) {
 // quit releases what the app holds; it runs in App.OnQuit, before the
 // library closes.
 func (a *app) quit() {
+	a.memWatch.Store(nil)
 	a.closeIntegrations() // integrations_link.go
 	a.closeSessions()     // session_link.go
 	a.closeOverlay()      // overlay.go

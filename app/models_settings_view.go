@@ -8,7 +8,7 @@ package main
 // Reset to defaults clears them all.
 
 import (
-	"fmt"
+	"reflect"
 	"strconv"
 	"strings"
 
@@ -24,49 +24,16 @@ import (
 // (by knob), the saved values they were last set from (seen) and the
 // label of the field that does not read as a number in range.
 type modelSettingsForm struct {
-	open bool
 	id   string
 	vals map[knobs.Knob]string
-	seen string
-	bad  string
+	seen settings.ModelParams
+	bad  *ui.Signal[string]
 }
 
 // openModelSettings opens model id's Settings dialog.
 func (a *app) openModelSettings(id string) {
-	a.modelSet = modelSettingsForm{open: true, id: id}
+	a.modelSet = &modelSettingsForm{id: id}
 	a.bump()
-}
-
-// paramText is p's value of numeric knob k as the field shows it ("" for
-// Automatic).
-func paramText(p settings.ModelParams, k knobs.Knob) string {
-	num := func(v *float64) string {
-		if v == nil {
-			return ""
-		}
-		return strconv.FormatFloat(*v, 'f', -1, 64)
-	}
-	whole := func(n int) string {
-		if n <= 0 {
-			return ""
-		}
-		return strconv.Itoa(n)
-	}
-	switch k {
-	case knobs.Temperature:
-		return num(p.Temperature)
-	case knobs.TopP:
-		return num(p.TopP)
-	case knobs.MinP:
-		return num(p.MinP)
-	case knobs.RepetitionPenalty:
-		return num(p.RepetitionPenalty)
-	case knobs.TopK:
-		return whole(p.TopK)
-	case knobs.MaxTokens:
-		return whole(p.MaxTokens)
-	}
-	return ""
 }
 
 // setParam sets numeric knob k of p to v (nil: Automatic).
@@ -91,29 +58,32 @@ func setParam(p *settings.ModelParams, k knobs.Knob, v *float64) {
 	}
 }
 
-// paramsKey identifies p's numbers, for sync.
-func paramsKey(id string, p settings.ModelParams, fields []knobs.Field) string {
-	var b strings.Builder
-	b.WriteString(id)
-	for _, f := range fields {
-		b.WriteString("|" + paramText(p, f.Knob))
-	}
-	return b.String()
-}
-
-// sync sets the fields from the saved settings when they changed
-// elsewhere (or the model did).
-func (f *modelSettingsForm) sync(m settings.Models, fields []knobs.Field) {
-	p := m.ParamsOf(f.id)
-	key := paramsKey(f.id, p, fields)
-	if key == f.seen {
+// sync keeps partial edits until the saved numbers change elsewhere.
+func (f *modelSettingsForm) sync(p settings.ModelParams) {
+	f.seen.Think, f.seen.DetectLanguage = p.Think, p.DetectLanguage
+	if f.vals != nil && reflect.DeepEqual(f.seen, p) {
 		return
 	}
-	f.seen, f.bad = key, ""
-	f.vals = map[knobs.Knob]string{}
-	for _, fl := range fields {
-		f.vals[fl.Knob] = paramText(p, fl.Knob)
+	f.seen, f.bad = p, ui.NewSignal("")
+	f.vals = map[knobs.Knob]string{
+		knobs.Temperature:       floatText(p.Temperature),
+		knobs.TopP:              floatText(p.TopP),
+		knobs.MinP:              floatText(p.MinP),
+		knobs.RepetitionPenalty: floatText(p.RepetitionPenalty),
+		knobs.TopK:              intText(p.TopK),
+		knobs.MaxTokens:         intText(p.MaxTokens),
 	}
+}
+
+// Both model dialogs take an empty field for Automatic and reject
+// non-finite values (ParseFloat accepts NaN).
+func modelNumber(s string, lo, hi float64) (*float64, bool) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return nil, true
+	}
+	v, err := strconv.ParseFloat(s, 64)
+	return &v, err == nil && v >= lo && v <= hi
 }
 
 // parse reads the numbers over saved (whose switches stay): the
@@ -124,16 +94,11 @@ func (f *modelSettingsForm) parse(saved settings.ModelParams, fields []knobs.Fie
 		if fl.Knob.Switch() {
 			continue
 		}
-		s := strings.TrimSpace(f.vals[fl.Knob])
-		if s == "" {
-			setParam(&p, fl.Knob, nil)
-			continue
-		}
-		v, err := strconv.ParseFloat(s, 64)
-		if err != nil || v < fl.Min || v > fl.Max || fl.Knob.Whole() && v != float64(int(v)) {
+		v, ok := modelNumber(f.vals[fl.Knob], fl.Min, fl.Max)
+		if !ok || v != nil && fl.Knob.Whole() && *v != float64(int(*v)) {
 			return p, knobLabel(fl.Knob)
 		}
-		setParam(&p, fl.Knob, &v)
+		setParam(&p, fl.Knob, v)
 	}
 	return p, ""
 }
@@ -167,7 +132,7 @@ func autoText(f knobs.Field) string {
 		if x == 0 && (f.Knob == knobs.TopK || f.Knob == knobs.MinP) {
 			return i18n.T("off")
 		}
-		return strconv.FormatFloat(x, 'f', -1, 64)
+		return floatText(&x)
 	}
 	a := f.Auto
 	switch {
@@ -183,7 +148,7 @@ func autoText(f knobs.Field) string {
 
 // knobInfo is a field's ⓘ: what it does, its range, its Automatic.
 func knobInfo(f knobs.Field) string {
-	rng := fmt.Sprintf("%s–%s", strconv.FormatFloat(f.Min, 'f', -1, 64), strconv.FormatFloat(f.Max, 'f', -1, 64))
+	rng := floatText(&f.Min) + "–" + floatText(&f.Max)
 	switch f.Knob {
 	case knobs.Thinking:
 		return i18n.T("Slower answers. Off by default.")
@@ -216,16 +181,22 @@ func switchOn(p settings.ModelParams, k knobs.Knob) bool {
 // modelSettingsDialog is the open dialog.
 func (a *app) modelSettingsDialog() {
 	c := ui.Current()
-	f := &a.modelSet
-	if !f.open {
+	f := a.modelSet
+	if f == nil {
 		return
 	}
 	t := curTheme(c)
-	fields := modelKnobs(f.id)
-	f.sync(a.prefs.Models, fields)
-	saved := a.prefs.Models.ParamsOf(f.id)
-	badSig := bindSig(a, &f.bad)
-	dialogFrame("model-set", bindSig(a, &f.open), uitext.ModelName(f.id), "", 520, func() {
+	id := f.id
+	fields := modelKnobs(id)
+	saved := a.prefs.Models.ParamsOf(id)
+	f.sync(saved)
+	save := func(p settings.ModelParams) {
+		// Keep the spelling as typed ("0." stays while 0 is saved).
+		f.seen = p.Normalized()
+		a.updateSettings(func(s *settings.Settings) { s.Models.Params = s.Models.WithParams(id, p) })
+	}
+	open := draftDialogOpen(func() { a.modelSet = nil })
+	a.dialogFrame("model-set", open, uitext.ModelName(id), "", 520, func() {
 		for _, fl := range fields {
 			if !fl.Knob.Switch() {
 				continue
@@ -235,13 +206,13 @@ func (a *app) modelSettingsDialog() {
 			formRow("model-set-"+string(knob), knobLabel(knob), knobInfo(fl), func() {
 				ui.Switch(onSig, "").Key("model-set-sw-" + string(knob)).Label(knobLabel(knob)).OnChange(func() {
 					on := onSig.Get()
-					p := a.prefs.Models.ParamsOf(f.id)
+					p := a.prefs.Models.ParamsOf(id)
 					if knob == knobs.Thinking {
 						p.Think = on
 					} else {
 						p.DetectLanguage = !on
 					}
-					a.saveModelParams(f.id, p, fields)
+					save(p)
 				})
 			})
 		}
@@ -256,11 +227,10 @@ func (a *app) modelSettingsDialog() {
 					fieldInfo(knobLabel(knob), knobInfo(fl), func() {
 						ui.TextInput(vSig).Placeholder(i18n.T("Automatic")).OnChange(func() {
 							f.vals[knob] = vSig.Get()
-							p, bad := f.parse(a.prefs.Models.ParamsOf(f.id), fields)
-							f.bad = bad
-							badSig.Set(bad)
+							p, bad := f.parse(a.prefs.Models.ParamsOf(id), fields)
+							f.bad.Set(bad)
 							if bad == "" {
-								a.saveModelParams(f.id, p, fields)
+								save(p)
 							}
 						}).Key("model-set-" + string(knob)).Label(knobLabel(knob))
 					})
@@ -268,34 +238,23 @@ func (a *app) modelSettingsDialog() {
 			}
 		})
 		ui.Dynamic(func() {
-			if b := badSig.Get(); b != "" {
+			if b := f.bad.Get(); b != "" {
 				caption(i18n.T("%s is out of range.", b)).Key("model-set-bad").Style(style.TextColor(tok(t).Danger))
 			}
 		})
 	}, func() {
 		typed := false
-		for _, v := range f.vals {
-			typed = typed || v != ""
+		for _, fl := range fields {
+			typed = typed || f.vals[fl.Knob] != ""
 		}
-		ghostButton(i18n.T("Reset to default")).Key("model-set-reset").Disabled(saved.IsZero() && !typed).OnClick(func() {
-			f.vals, f.bad = map[knobs.Knob]string{}, ""
-			badSig.Set("")
-			a.saveModelParams(f.id, settings.ModelParams{}, fields)
-			a.bump()
+		ghostButton(i18n.T("Reset to default")).Key("model-set-reset").Disabled(func() bool {
+			return saved.IsZero() && !typed && f.bad.Get() == ""
+		}).OnClick(func() {
+			clear(f.vals)
+			f.bad.Set("")
+			save(settings.ModelParams{})
 		})
 		ui.Spacer()
-		primaryButton(i18n.T("Done")).Key("model-set-done").OnClick(func() {
-			f.open = false
-			a.bump()
-		})
+		primaryButton(i18n.T("Done")).Key("model-set-done").OnClick(func() { open.Set(false) })
 	})
-}
-
-// saveModelParams saves model id's settings; the fields keep what was
-// typed ("0." stays while its value, 0, is saved).
-func (a *app) saveModelParams(id string, p settings.ModelParams, fields []knobs.Field) {
-	m := a.prefs.Models
-	m.Params = m.WithParams(id, p)
-	a.modelSet.seen = paramsKey(id, m.ParamsOf(id), fields)
-	a.updateSettings(func(s *settings.Settings) { s.Models.Params = s.Models.WithParams(id, p) })
 }

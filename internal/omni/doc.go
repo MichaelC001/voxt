@@ -38,7 +38,7 @@
 // 0, never an argument), which every request and socket then carries
 // (Authorization: Bearer); the server refuses requests without it or with
 // an Origin (a web page). A runtime from before the flag runs without one
-// (knowsToken, a warning).
+// (probeFlags, a warning).
 // Uses hold a lease; a server with no lease for IdleTimeout stops (idle
 // unload; SetIdleTimeout changes it while servers run; Unload stops a
 // model's server, before its files are deleted).

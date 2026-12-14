@@ -34,7 +34,7 @@ type Models struct {
 
 // HiddenRemote is the Hidden key of remote service id of kind ("asr",
 // "llm"): "remote:asr.openai".
-func HiddenRemote(kind, id string) string { return "remote:" + kind + "." + id }
+func HiddenRemote(kind, id string) string { return RemotePrefix + kind + "." + id }
 
 // IsHidden says whether key is hidden.
 func (m Models) IsHidden(key string) bool { return slices.Contains(m.Hidden, key) }

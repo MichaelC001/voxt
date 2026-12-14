@@ -67,31 +67,56 @@ func BuildParts(in Input) ([]Part, error) {
 // of them has lines of its own, a space after an answer that ends in
 // Latin script, or nothing (Chinese).
 func JoinParts(parts []Part, answers []string) string {
-	var b strings.Builder
-	prev, after := "", ""
+	var j PartJoiner
 	for i, a := range answers {
-		a = strings.TrimSpace(a)
-		if a == "" {
-			continue
-		}
-		if prev != "" {
-			last, _ := utf8.DecodeLastRuneInString(prev)
-			switch {
-			case strings.Contains(after, "\n\n"):
-				b.WriteString("\n\n")
-			case strings.Contains(after, "\n") || strings.Contains(prev, "\n") || strings.Contains(a, "\n"):
-				b.WriteString("\n")
-			case last < utf8.RuneSelf:
-				b.WriteString(" ")
-			}
-		}
-		b.WriteString(a)
-		prev = a
+		after := j.after
 		if i < len(parts) {
 			after = parts[i].After
 		}
+		j.Append(a, after)
 	}
-	return b.String()
+	return j.String()
+}
+
+// PartJoiner joins answers incrementally with JoinParts' spacing. Its
+// zero value is ready to use. Do not copy it after the first Append.
+type PartJoiner struct {
+	text        strings.Builder
+	prev, after string // last non-empty answer and the break after its input
+}
+
+// Append commits an answer and its input's After.
+func (j *PartJoiner) Append(answer, after string) {
+	a := strings.TrimSpace(answer)
+	if a != "" {
+		j.text.WriteString(j.separator(a))
+		j.text.WriteString(a)
+		j.prev, j.after = a, after
+	}
+}
+
+// String returns the committed answers.
+func (j *PartJoiner) String() string { return j.text.String() }
+
+// Draft includes a partial answer without committing it. Its separator
+// can still change if a later delta adds a line.
+func (j *PartJoiner) Draft(partial string) string {
+	a := strings.TrimSpace(partial)
+	return j.String() + j.separator(a) + a
+}
+
+func (j *PartJoiner) separator(a string) string {
+	switch {
+	case j.prev == "" || a == "":
+		return ""
+	case strings.Contains(j.after, "\n\n"):
+		return "\n\n"
+	case strings.Contains(j.after, "\n") || strings.Contains(j.prev, "\n") || strings.Contains(a, "\n"):
+		return "\n"
+	case j.prev[len(j.prev)-1] < utf8.RuneSelf:
+		return " "
+	}
+	return ""
 }
 
 // boundaries split a text, strongest first: after a sentence (its
@@ -109,11 +134,15 @@ var boundaries = []*regexp.Regexp{
 // The pieces are about as long as each other. Joined with their After,
 // they are text, trimmed.
 func Pieces(text string) []Piece {
-	text = strings.TrimSpace(text)
+	return split(strings.TrimSpace(text), nil)
+}
+
+// split reuses the sentence boundaries already found by LanguagePieces.
+func split(text string, sentences []Piece) []Piece {
 	if utf8.RuneCountInString(text) <= LongChars {
 		return []Piece{{Text: text}}
 	}
-	return pack(text, 0)
+	return pack(text, 0, sentences)
 }
 
 // LanguagePieces is Pieces, also cut wherever whole sentences change
@@ -123,32 +152,29 @@ func Pieces(text string) []Piece {
 // goes with the run before it), each run cut as Pieces cuts it.
 func LanguagePieces(text string) []Piece {
 	text = strings.TrimSpace(text)
-	var runs []Piece
-	runCJK, runLetters := false, false
-	for _, u := range units(text, 0) {
-		cjk, letters := cjkWords(u.Text)
-		if len(runs) > 0 && (!letters || !runLetters || cjk == runCJK) {
-			last := &runs[len(runs)-1]
-			last.Text += last.After + u.Text
-			last.After = u.After
-			if letters && !runLetters {
-				runCJK, runLetters = cjk, true
-			}
-			continue
-		}
-		runs = append(runs, u)
-		runCJK, runLetters = cjk, letters
-	}
-	if len(runs) <= 1 {
-		return Pieces(text)
-	}
+	// Units partition the trimmed input. Slice each language run from it
+	// instead of copying every earlier sentence as another one arrives.
+	sentences := units(text, 0)
 	var out []Piece
-	for _, r := range runs {
-		ps := Pieces(r.Text)
-		ps[len(ps)-1].After = r.After
-		out = append(out, ps...)
+	start, off := 0, 0
+	runCJK, runLetters := false, false
+	for i, u := range sentences {
+		cjk, letters := cjkWords(u.Text)
+		if letters && runLetters && cjk != runCJK {
+			after := sentences[i-1].After
+			out = append(out, Pieces(text[start:off-len(after)])...)
+			out[len(out)-1].After = after
+			start = off
+		}
+		if letters {
+			runCJK, runLetters = cjk, true
+		}
+		off += len(u.Text) + len(u.After)
 	}
-	return out
+	if start == 0 {
+		return split(text, sentences)
+	}
+	return append(out, Pieces(text[start:])...)
 }
 
 // cjkWords: whether text is mostly Chinese, Japanese or Korean, counting
@@ -164,7 +190,7 @@ func isCJK(r rune) bool {
 }
 
 // pack cuts text at the boundaries of level and below.
-func pack(text string, level int) []Piece {
+func pack(text string, level int, parts []Piece) []Piece {
 	total := utf8.RuneCountInString(text)
 	n := (total + PieceChars - 1) / PieceChars
 	target := total / n
@@ -178,13 +204,16 @@ func pack(text string, level int) []Piece {
 		cur.Reset()
 		size, after = 0, ""
 	}
-	for _, u := range units(text, level) {
+	if parts == nil {
+		parts = units(text, level)
+	}
+	for _, u := range parts {
 		un := utf8.RuneCountInString(u.Text)
 		if un > PieceChars {
 			flush()
 			var sub []Piece
 			if level+1 < len(boundaries) {
-				sub = pack(u.Text, level+1)
+				sub = pack(u.Text, level+1, nil)
 			} else {
 				sub = hardCut(u.Text)
 			}

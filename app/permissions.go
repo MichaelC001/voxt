@@ -15,7 +15,6 @@ package main
 import (
 	"time"
 
-	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/hehehai/VoxtMini/internal/apple"
@@ -136,16 +135,6 @@ func (a *app) askPermission(which string) {
 	a.async(func() { sys.RequestMicrophone(func(bool) { a.post(a.localPerms) }) })
 }
 
-// openPrivacy opens a pane of System Settings.
-func (a *app) openPrivacy(url string) {
-	c := ui.Current()
-	if a.win == nil {
-		c.OpenURL(url)
-		return
-	}
-	go mygo.Shell.OpenExternal(url)
-}
-
 // appleSpeechInUse says whether a feature's speech model is Apple Speech:
 // chosen, or Automatic with no other model downloaded. Only then does
 // VoxtMini need Speech Recognition, so only then does the section show it.
@@ -165,63 +154,40 @@ func (a *app) permissionsSettings() {
 	if !a.perms.checked {
 		a.recheckPermissions()
 	}
-	badge := func(text string, ok bool) {
-		if ok {
-			statusMark(icons.CheckCircle, style.Palette.Success, text)
-		} else {
-			statusMark(icons.DangerTriangle, style.Palette.Warning, text)
-		}
+	access := permission.Denied
+	if a.perms.access {
+		access = permission.Granted
 	}
-
-	micText, micOK := uitext.PermissionText(a.perms.mic)
-	settingRow("perm-mic", i18n.T("Microphone"), "", func() {
-		badge(micText, micOK)
-		if a.perms.mic == permission.NotDetermined {
-			ghostButton(i18n.T("Ask")).OnClick(func() {
-				a.askPermission(proto.PermissionMicrophone)
-			})
-		}
-		if !micOK {
-			ghostIconButton(icons.SquareArrowRightUp, i18n.T("Open System Settings")).Label(i18n.T("Open System Settings")).OnClick(func() {
-				a.openPrivacy(privacyMicrophone)
-			})
-		}
-	})
-	accText, accOK := i18n.T("Not allowed"), a.perms.access
-	if accOK {
-		accText = i18n.T("Allowed")
-	}
-	settingRow("perm-access", i18n.T("Accessibility"), i18n.T("Needed to type at your cursor, read the selection and use single-key shortcuts. Without it, results are only copied."), func() {
-		badge(accText, accOK)
-		if !accOK {
-			ghostButton(i18n.T("Ask")).Tooltip(i18n.T("Adds VoxtMini to the list in System Settings")).OnClick(func() {
-				a.askPermission(proto.PermissionAccessibility)
-			})
-			ghostIconButton(icons.SquareArrowRightUp, i18n.T("Open System Settings")).Label(i18n.T("Open System Settings")).OnClick(func() {
-				a.openPrivacy(privacyAccessibility)
-			})
-		}
-	})
+	a.permissionRow("perm-mic", i18n.T("Microphone"), "", a.perms.mic, proto.PermissionMicrophone, privacyMicrophone)
+	a.permissionRow("perm-access", i18n.T("Accessibility"),
+		i18n.T("Needed to type at your cursor, read the selection and use single-key shortcuts. Without it, results are only copied."),
+		access, proto.PermissionAccessibility, privacyAccessibility)
 	if a.perms.speech != permission.Unknown && a.appleSpeechInUse() {
-		spText, spOK := uitext.PermissionText(a.perms.speech)
-		settingRow("perm-speech", i18n.T("Speech Recognition"), i18n.T("Only Apple Speech needs it."), func() {
-			badge(spText, spOK)
-			if a.perms.speech == permission.NotDetermined {
-				ghostButton(i18n.T("Ask")).OnClick(func() {
-					a.askPermission(proto.PermissionSpeechRecognition)
-				})
-			}
-			if !spOK {
-				ghostIconButton(icons.SquareArrowRightUp, i18n.T("Open System Settings")).Label(i18n.T("Open System Settings")).OnClick(func() {
-					a.openPrivacy(privacySpeech)
-				})
-			}
-		})
+		a.permissionRow("perm-speech", i18n.T("Speech Recognition"), i18n.T("Only Apple Speech needs it."),
+			a.perms.speech, proto.PermissionSpeechRecognition, privacySpeech)
 	}
 	ui.Row().Style(style.Gap(px(t, sp2)), style.Align(style.Center), style.Margin(px(t, sp2), 0, 0, 0)).Children(func() {
-		secondaryIconButton(icons.Refresh, i18n.T("Check again")).Label(i18n.T("Check again")).OnClick(func() {
-			a.recheckPermissions()
-		})
+		secondaryIconButton(icons.Refresh, i18n.T("Check again")).Label(i18n.T("Check again")).OnClick(a.recheckPermissions)
 		infoTip(i18n.T("macOS may ask to reopen VoxtMini after a change. If Accessibility stops working after an update, turn it off and on again."))
+	})
+}
+
+// Only Accessibility can be asked for again after a refusal.
+func (a *app) permissionRow(key, title, tip string, state permission.State, which, pane string) {
+	settingRow(key, title, tip, func() {
+		text, allowed := uitext.PermissionText(state)
+		if allowed {
+			statusMark(icons.CheckCircle, style.Palette.Success, text)
+			return
+		}
+		statusMark(icons.DangerTriangle, style.Palette.Warning, text)
+		if state == permission.NotDetermined || which == proto.PermissionAccessibility {
+			ask := ghostButton(i18n.T("Ask")).OnClick(func() { a.askPermission(which) })
+			if which == proto.PermissionAccessibility {
+				ask.Tooltip(i18n.T("Adds VoxtMini to the list in System Settings"))
+			}
+		}
+		label := i18n.T("Open System Settings")
+		ghostIconButton(icons.SquareArrowRightUp, label).Label(label).OnClick(func() { a.openLink(pane) })
 	})
 }

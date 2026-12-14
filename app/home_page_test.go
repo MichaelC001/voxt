@@ -287,10 +287,11 @@ func TestReadHome(t *testing.T) {
 	put("01C", store.KindRewrite, now.Add(-3*time.Hour), store.StatusFailed, "")
 	put("01D", store.KindTranscribe, now.Add(-16*time.Hour), store.StatusDone, "Late yesterday.")
 	put("01E", store.KindRewrite, now.Add(-30*time.Hour), store.StatusDone, "Older.")
-	st, recent, err := readHome(context.Background(), h, now)
+	out, err := readHome(context.Background(), h, now, true)
 	if err != nil {
 		t.Fatal(err)
 	}
+	st, recent := out.today, out.recent
 	if st.count != 2 || st.chars != len("Helloworld.")+6 || st.byKind[store.KindTranscribe] != 1 || st.byKind[store.KindTranslate] != 1 {
 		t.Errorf("today %+v", st)
 	}
@@ -441,4 +442,61 @@ func sameDay(a, b time.Time) bool {
 	ay, am, ad := a.Date()
 	by, bm, bd := b.Date()
 	return ay == by && am == bm && ad == bd
+}
+
+// Home counts all of today even across pages. A tray-only read must stop
+// at the first 20 entries, even if none of them gave a result.
+func TestHomeAndTrayPages(t *testing.T) {
+	a, _, _ := newTestApp(t)
+	h := a.lib.store.History()
+	now := time.Date(2026, 10, 15, 15, 0, 0, 0, time.Local)
+	for i := range 240 {
+		e := store.Entry{ID: itoa(i), Kind: store.KindTranscribe, CreatedAt: now.Add(-time.Duration(i) * time.Minute), Status: store.StatusDone, Result: "answer"}
+		if i < 20 {
+			e.Status = store.StatusFailed
+		}
+		if err := h.Put(t.Context(), e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, home := range []bool{false, true} {
+		out, err := readHome(t.Context(), h, now, home)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(out.tray) != 0 {
+			t.Errorf("tray read beyond the first page: %q", out.tray)
+		}
+		if home && (out.today.count != 220 || len(out.recent) != homeRecent || out.recent[0].ID != "20") {
+			t.Errorf("Home: %d results, %d recent", out.today.count, len(out.recent))
+		}
+		if !home && (out.today.count != 0 || len(out.recent) != 0) {
+			t.Error("tray alone loaded Home")
+		}
+	}
+}
+
+func TestHomeAndTrayHiddenRefresh(t *testing.T) {
+	a, tt := homeTester(t)
+	seedHistory(t, a)
+	// Delay an older read until a change has already reached the tray.
+	var pending func()
+	a.postQueue = func(fn func()) { pending = fn }
+	a.loadHome()
+	a.postQueue = nil
+	a.windowAway()
+	if err := a.lib.store.History().Delete(t.Context(), histInserted); err != nil {
+		t.Fatal(err)
+	}
+	a.historyChanged()
+	pending()
+	frames(tt)
+	if !a.hm.stale || len(a.hm.recent) != 0 || len(a.recent) != 2 {
+		t.Fatalf("hidden: stale %v, Home %d, tray %q", a.hm.stale, len(a.hm.recent), a.recent)
+	}
+	a.windowBack()
+	frames(tt)
+	if a.hm.stale || len(a.hm.recent) != 2 || a.hm.recent[0].ID != histCard {
+		t.Fatal("Home did not refresh after showing the window")
+	}
 }

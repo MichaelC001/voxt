@@ -11,14 +11,11 @@ package main
 // The History settings dialog (history_settings.go) holds what the
 // history keeps: its recordings and the automatic clean-up.
 //
-// The page keeps the entries of its tab and search in memory, read in the
-// background when it shows, when the tab or the search changes, and when a
-// session keeps an entry (historyChanged).
+// The page reads its tab and search in the background, a page at a time
+// as the user scrolls (history_paging.go).
 
 import (
-	"context"
 	"strings"
-	"time"
 
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
@@ -49,19 +46,19 @@ type historyState struct {
 
 // historyView is the History page's state.
 type historyView struct {
-	tab   int    // the kind shown: an index in store.Kinds
-	query string // the search field
-	// list holds the entries read for listFor (the kind and the search),
-	// "" before the first read; seq numbers the reads, so that only the
-	// last one lands.
-	list    []store.Entry
-	listFor string
-	seq     int
-	loading bool
-	stale   bool   // an entry changed while the page was not shown
-	err     string // the last read's error
-	sel     string // the entry in the details panel
-	keyRow  string // the row clicked last: ⌘C and ⌫ act on it (historyKeys)
+	tab    int    // the kind shown: an index in store.Kinds
+	query  string // the search field
+	list   []store.Entry
+	filter store.HistoryQuery // kind and search of list, without paging
+	next   string             // ID expected at the next offset; empty at the end
+	cancel func()             // pending search timer or store read
+	read   bool               // the first read has finished
+	seq    int                // only the latest read lands
+	stale  bool               // an entry changed while the page was not shown
+	err    string             // the last read's error
+	sel    string             // the entry in the details panel
+	anchor *store.Entry       // its snapshot while we page to it in a new list
+	keyRow string             // keyboard target for the history list
 	// The Delete dialog: open, and the entry it deletes.
 	delAsk bool
 	delID  string
@@ -78,89 +75,73 @@ func (h *historyView) kind() store.Kind {
 	return store.Kinds[min(max(h.tab, 0), len(store.Kinds)-1)]
 }
 
-// wants says what the list should hold: the kind and the search.
-func (h *historyView) wants() string {
-	return string(h.kind()) + "\x00" + strings.TrimSpace(h.query)
-}
-
 // selected is the entry in the details panel, nil for none.
 func (h *historyView) selected() *store.Entry {
-	if h.sel == "" {
+	if h.anchor != nil && h.anchor.ID == h.sel {
+		return h.anchor
+	}
+	return h.entry(h.sel)
+}
+
+func (h *historyView) entry(id string) *store.Entry {
+	if id == "" {
 		return nil
 	}
 	for i := range h.list {
-		if h.list[i].ID == h.sel {
+		if h.list[i].ID == id {
 			return &h.list[i]
 		}
 	}
 	return nil
 }
 
-// loadHistory reads the entries of the tab and the search in the
-// background.
-func (a *app) loadHistory() {
-	h := &a.hist
-	h.seq++
-	h.loading, h.stale = true, false
-	seq, kind, search, want := h.seq, h.kind(), strings.TrimSpace(h.query), h.wants()
-	hs := a.lib.store.History()
-	a.async(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		list, err := hs.List(ctx, store.HistoryQuery{Kind: kind, Search: search, Limit: historyLimit})
-		a.post(func() {
-			if seq != a.hist.seq {
-				return // a newer read is on its way
-			}
-			h := &a.hist
-			h.loading, h.listFor = false, want
-			if err != nil {
-				h.err = err.Error()
-				return
-			}
-			h.list, h.err = list, ""
-			if h.selected() == nil {
-				h.sel = ""
-			}
-		})
-	})
+// historyChanged notifies the views and runs retention. Retention itself
+// only notifies the views, so a deletion doesn't trigger another sweep.
+func (a *app) historyChanged() {
+	a.refreshHistory()
+	a.pruneHistory()
 }
 
-// historyChanged runs when the history changed (an entry kept, changed
-// or deleted, a try ended): the observers of onHistory (events.go) hear
-// of it.
-func (a *app) historyChanged() {
+func (a *app) refreshHistory() {
+	if a.win == nil && a.uiCtx == nil {
+		return // startup clean-up before the window or menu exists
+	}
+	a.histSet.usage = nil // a session or clean-up may have changed the recordings
 	for _, fn := range a.onHistory {
 		fn()
 	}
 }
 
-// historyReload reads the history again now when the page shows, else
-// when it shows next.
-func (a *app) historyReload() {
-	if a.currentPage() == "history" {
+// historyShown refreshes the list on navigation or a history change.
+func (a *app) historyShown() {
+	if a.historyVisible() {
 		a.loadHistory()
 		return
 	}
+	a.hist.stopRead()
 	a.hist.stale = true
 }
-
-// historyShown runs when the router goes to the History page (pageShown).
-func (a *app) historyShown() { a.loadHistory() }
 
 // historyPage builds the page.
 func (a *app) historyPage() {
 	c := ui.Current()
 	t := curTheme(c)
 	h := &a.hist
+	ui.OnCleanup(func() {
+		// Also runs on ordinary rebuilds: cancel only on leaving the page.
+		if h.cancel != nil && !a.historyVisible() {
+			h.stopRead()
+			h.stale = true
+		}
+	})
 	// A read that pageShown did not start: the first, or after a change.
-	if !h.loading && (h.listFor == "" || h.stale) {
+	if h.cancel == nil && (!h.read || h.stale) && a.historyVisible() {
 		a.loadHistory()
 	}
 	pageHeader(i18n.T("History"), func() {
 		if n := len(h.list); n > 0 {
 			label := i18n.N(n, "%d entry", "%d entries", n)
-			if n >= historyLimit {
+			if h.next != "" || n >= historyLimit {
 				label = i18n.T("Newest %d", n)
 			}
 			caption(label).Style(s.SingleLine(true))
@@ -179,7 +160,7 @@ func (a *app) historyPage() {
 		qSig := bindSig(a, &h.query)
 		searchField("hist-search", qSig, i18n.T("Search"), px(t, 360)).OnChange(func() {
 			h.query = qSig.Peek()
-			a.loadHistory()
+			a.searchHistory()
 		}).Label(i18n.T("Search the history"))
 	})
 	a.historyFolderNotice()
@@ -207,29 +188,25 @@ func (a *app) historyPage() {
 	w := px(t, historyPanelW)
 	inline := a.pageFits(w + px(t, historyListMinW))
 	ui.Row().Style(s.Grow(1), s.MinHeight(0), s.Align(s.Stretch)).Children(func() {
-		ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
+		body := ui.Column().Style(s.Grow(1), s.MinWidth(0))
+		if h.read { // fade the new results, not the wait for a slow read
+			body.Style(a.fades.pageTab.show(itoa(h.tab)))
+		}
+		body.Children(func() {
 			switch {
-			case h.listFor == "":
+			case !h.read:
 				// The first read is on its way: no empty state yet.
 			case len(list) == 0:
 				a.historyEmpty()
 			default:
-				l := ui.List(list, func(e store.Entry) string { return e.ID }, func(e store.Entry, _ ui.ListRow) {
-					a.historyRow(e)
-				}).Key("hist-list").TrackScroll(a.scrollOf("page/hist-list")).Style(s.Grow(1), s.MinHeight(0), s.Gap(px(t, 2)), s.Padding(0, 0, px(t, sp4)))
-				// The list holds the keyboard for its rows (⌘C, ⌫ on the row
-				// clicked last), without a ring: a click is not keyboard
-				// navigation (macOS draws none then).
-				l.Focusable().FocusRing(false)
-				a.historyKeys(l)
+				a.historyList()
 			}
 		})
-		cur := ""
-		if sel != nil {
-			cur = sel.ID
+		if h.play.id != "" && (sel == nil || sel.ID != h.play.id || sel.Audio == "") {
+			a.stopRecording() // the recording can go even if its entry stays
 		}
-		if (h.play.id != "" && h.play.id != cur) || (h.ask.id != "" && h.ask.id != cur) {
-			a.closeEntry() // history_followup.go: its entry is no longer shown
+		if h.ask.id != "" && (sel == nil || sel.ID != h.ask.id) {
+			a.resetFollowUps()
 		}
 		if sel != nil {
 			closePanel := func() {
@@ -237,7 +214,7 @@ func (a *app) historyPage() {
 					h.sel = ""
 				}
 			}
-			sidePanel("hist-detail", w, inline, i18n.T("Entry details"), a.scrollOf("page/hist-detail/"+sel.ID), closePanel, func() {
+			a.sidePanel("hist-detail", w, inline, false, i18n.T("Entry details"), a.scrollOf("page/hist-detail/"+sel.ID), closePanel, func() {
 				a.historyDetail(*sel)
 			})
 		}
@@ -310,7 +287,7 @@ func (a *app) historyRow(e store.Entry) {
 		row.Style(s.Background(k.Pressed))
 	}
 	row.OnClick(func() {
-		// The keys act on the row clicked last (historyKeys): the list
+		// The keys act on the row clicked last (entryKeys): the list
 		// takes the keyboard as a click in it does on the Mac, the row
 		// itself without Full Keyboard Access. The row does not take it
 		// itself (Focus): that showed a focus ring and scrolled it into
@@ -358,44 +335,4 @@ func entryMarks(e store.Entry) {
 	case "copy":
 		tagChip(i18n.T("Copied")).Tooltip(i18n.T("Copied from the answer card"))
 	}
-}
-
-// historyKeys gives the list ⌘C and ⌫ for the row clicked last (keyRow),
-// as a focused row takes them (entryMenu): a click on a row focuses the
-// list, the row itself only under Full Keyboard Access.
-func (a *app) historyKeys(l ui.Element) {
-	h := &a.hist
-	entry := func() (store.Entry, bool) {
-		for _, e := range h.list {
-			if e.ID == h.keyRow {
-				return e, true
-			}
-		}
-		return store.Entry{}, false
-	}
-	l.ObserveInput(func(ev ui.InputEvent) {
-		if ev.Kind != ui.InputCommand || ev.Text != "copy" {
-			return
-		}
-		if e, ok := entry(); ok && entryCopyText(e) != "" {
-			a.copyEntry(entryCopyText(e))
-		}
-	})
-	l.OnKey(func(k ui.KeyEvent) bool {
-		e, ok := entry()
-		if !ok {
-			return false
-		}
-		switch {
-		case k.Mods == ui.Cmd && k.Key == ui.KeyC:
-			if text := entryCopyText(e); text != "" {
-				a.copyEntry(text)
-				return true
-			}
-		case k.Mods == 0 && (k.Key == ui.KeyBackspace || k.Key == ui.KeyDelete):
-			a.askDeleteEntry(e.ID)
-			return true
-		}
-		return false
-	})
 }

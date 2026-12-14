@@ -1,6 +1,7 @@
 package trigger
 
 import (
+	"cmp"
 	"fmt"
 	"net/url"
 	"strconv"
@@ -46,16 +47,9 @@ func ParseURL(raw string) (Request, error) {
 	switch seg {
 	case "transcribe", "translate", "rewrite":
 		req.Feature = seg
-		act := strings.ToLower(strings.TrimSpace(q.Get("action")))
-		if act == "" {
-			req.Action = ActionToggle
-		} else {
-			req.Action = Action(act)
-		}
-	case "stop":
-		req.Action = ActionStop
-	case "cancel":
-		req.Action = ActionCancel
+		req.Action = cmp.Or(ParseAction(q.Get("action")), ActionToggle)
+	case "stop", "cancel":
+		req.Action = Action(seg)
 	default:
 		return Request{}, fmt.Errorf("unknown trigger target %q", seg)
 	}
@@ -74,19 +68,10 @@ func ParseURL(raw string) (Request, error) {
 }
 
 func clampWaitMS(ms int) int {
-	if ms < 0 {
-		return 0
-	}
-	if ms > session.MaxDeviceWaitMS {
-		return session.MaxDeviceWaitMS
-	}
-	return ms
+	return min(max(ms, 0), session.MaxDeviceWaitMS)
 }
 
 func trimSource(s string) string {
 	s = strings.TrimSpace(s)
-	if len(s) > 64 {
-		return s[:64]
-	}
-	return s
+	return s[:min(len(s), 64)]
 }

@@ -385,31 +385,36 @@ Arguments ParseArguments(int argc, char **argv,
   return arguments;
 }
 
-class StopSignal {
+enum class Phase { Loading, Loaded, Shutdown, Closed };
+
+class Lifecycle {
 public:
-  void Set(const std::string &reason) {
+  void Set(Phase phase) {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (reason_.empty()) {
-      reason_ = reason;
-    } else {
+    // The first stop wins, even if the loader finishes before Serve wakes.
+    if (phase_ == Phase::Loading || phase_ == Phase::Loaded) {
+      phase_ = phase;
+      changed_.notify_one();
     }
-    stopped_.notify_all();
   }
-  std::string Wait() {
+  Phase WaitWhile(Phase phase) {
     std::unique_lock<std::mutex> lock(mutex_);
-    stopped_.wait(lock, [&] { return !reason_.empty(); });
-    return reason_;
-  }
-  std::string Reason() {
-    std::lock_guard<std::mutex> lock(mutex_);
-    return reason_;
+    changed_.wait(lock, [&] { return phase_ != phase; });
+    return phase_;
   }
 
 private:
   std::mutex mutex_;
-  std::condition_variable stopped_;
-  std::string reason_;
+  std::condition_variable changed_;
+  Phase phase_ = Phase::Loading;
 };
+
+[[noreturn]] void ExitStopped(Phase phase) {
+  if (phase == Phase::Shutdown) {
+    Emit({{"event", "stopped"}});
+  }
+  std::_Exit(0);
+}
 
 } // namespace
 
@@ -484,19 +489,20 @@ int Serve(int argc, char **argv, const std::vector<ServedKind> &kinds) {
     std::cerr << argv[0] << ": " << error.what() << "\n";
     return 2;
   }
-  StopSignal stop;
-  std::thread([&stop, stop_signals]() {
+  // The detached listeners can outlive Serve if the bind fails.
+  auto lifecycle = std::make_shared<Lifecycle>();
+  std::thread([lifecycle, stop_signals]() {
     int signal_number = 0;
     sigwait(&stop_signals, &signal_number);
-    stop.Set("signal");
+    lifecycle->Set(Phase::Closed);
   }).detach();
   if (arguments.supervised) {
-    std::thread([&stop]() {
+    std::thread([lifecycle]() {
       std::string line;
       while (std::getline(std::cin, line)) {
         try {
           if (nlohmann::json::parse(line).value("command", "") == "shutdown") {
-            stop.Set("shutdown");
+            lifecycle->Set(Phase::Shutdown);
             return;
           } else {
           }
@@ -504,19 +510,18 @@ int Serve(int argc, char **argv, const std::vector<ServedKind> &kinds) {
           // Note (Jiaxin Deng): malformed control lines are ignored.
         }
       }
-      stop.Set("closed");
+      lifecycle->Set(Phase::Closed);
     }).detach();
   } else {
   }
 
   std::unique_ptr<ServedModel> model;
   std::unique_ptr<TranscriptionWorker> worker;
-  std::atomic<bool> loaded(false);
   std::thread loader([&]() {
     try {
       worker = std::make_unique<TranscriptionWorker>(
           [&]() { model = arguments.kind->load(arguments.model_path); });
-      loaded.store(true);
+      lifecycle->Set(Phase::Loaded);
     } catch (const std::exception &error) {
       if (arguments.supervised) {
         Emit({{"event", "failed"},
@@ -527,19 +532,10 @@ int Serve(int argc, char **argv, const std::vector<ServedKind> &kinds) {
       std::_Exit(1);
     }
   });
-  // Note (Jiaxin Deng): a stop before the model is ready ends the process at
-  // once.
-  while (!loaded.load()) {
-    const std::string reason = stop.Reason();
-    if (!reason.empty()) {
-      if (reason == "shutdown") {
-        Emit({{"event", "stopped"}});
-      } else {
-      }
-      std::_Exit(0);
-    } else {
-    }
-    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  // Don't join a still-loading worker on stop.
+  if (const auto phase = lifecycle->WaitWhile(Phase::Loading);
+      phase != Phase::Loaded) {
+    ExitStopped(phase);
   }
   loader.join();
 
@@ -601,15 +597,11 @@ int Serve(int argc, char **argv, const std::vector<ServedKind> &kinds) {
               << " after " << startup_seconds << " s\n";
   }
 
-  const std::string reason = stop.Wait();
+  const auto phase = lifecycle->WaitWhile(Phase::Loaded);
   // Note (Jiaxin Deng): cancel and exit at once; civetweb's own stop waits out
   // its 2 s poll quantum, and the owner has no use for the open responses.
   worker->CancelAll();
-  if (reason == "shutdown") {
-    Emit({{"event", "stopped"}});
-  } else {
-  }
-  std::_Exit(0);
+  ExitStopped(phase);
 }
 
 } // namespace asr_service

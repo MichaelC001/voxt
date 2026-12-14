@@ -93,23 +93,29 @@ func (s stubASR) Transcribe(_ context.Context, _ asr.FileRequest) (asr.Result, e
 	return asr.Result{Text: s.text}, nil
 }
 
-type stubText struct{}
+type stubText struct{ onFocus, onPaste func() }
 
-func (stubText) Focus(context.Context) (proto.FocusResult, error) {
+func (s stubText) Focus(context.Context) (proto.FocusResult, error) {
+	if s.onFocus != nil {
+		s.onFocus()
+	}
 	return proto.FocusResult{PID: 42, App: &proto.App{PID: 42, BundleID: "com.apple.Notes"}, Editable: true}, nil
 }
-func (stubText) Paste(context.Context, proto.PasteParams) (proto.PasteResult, error) {
+func (s stubText) Paste(context.Context, proto.PasteParams) (proto.PasteResult, error) {
+	if s.onPaste != nil {
+		s.onPaste()
+	}
 	return proto.PasteResult{Posted: true}, nil
 }
 
-func newTestService(t *testing.T, s *settings.Settings) (*Service, *stubAudio, *session.Manager) {
+func newTestService(t *testing.T, s *settings.Settings, text stubText) (*Service, *stubAudio, *session.Manager) {
 	t.Helper()
 	audio := newStubAudio()
 	var svc *Service
 	mgr := session.New(session.Config{
 		Audio: audio,
-		Text:  stubText{},
-		Resolve: func(context.Context, session.Kind, settings.Settings) (session.Services, error) {
+		Text:  text,
+		Resolve: func(context.Context, session.ModelNeeds, settings.Settings) (session.Services, error) {
 			return session.Services{ASR: stubASR{text: "hello from trigger"}}, nil
 		},
 		Settings: func() settings.Settings { return *s },
@@ -186,7 +192,7 @@ func TestParseURL(t *testing.T) {
 func TestTriggerDisabledAndURLDisabled(t *testing.T) {
 	s := settings.Defaults()
 	s.Features.Transcribe.Enhance = false
-	svc, _, _ := newTestService(t, &s)
+	svc, _, _ := newTestService(t, &s, stubText{})
 
 	if _, err := svc.Trigger(context.Background(), Request{Feature: "transcribe", Action: ActionStart}); !errors.Is(err, ErrDisabled) {
 		t.Fatalf("disabled: err=%v, want ErrDisabled", err)
@@ -204,7 +210,7 @@ func TestTriggerDebounceAndWait(t *testing.T) {
 	s := settings.Defaults()
 	s.Features.Transcribe.Enhance = false
 	s.Trigger.Enabled = true
-	svc, _, _ := newTestService(t, &s)
+	svc, _, _ := newTestService(t, &s, stubText{})
 
 	now := time.Date(2026, 11, 25, 10, 0, 0, 0, time.UTC)
 	var mu sync.Mutex
@@ -237,11 +243,60 @@ func TestTriggerDebounceAndWait(t *testing.T) {
 	}
 }
 
+// Both calls see Delivering. Cancellation can still win during Focus,
+// but Paste has already committed the result.
+func TestTriggerCancelDelivery(t *testing.T) {
+	for _, at := range []string{"focus", "paste"} {
+		t.Run(at, func(t *testing.T) {
+			s := settings.Defaults()
+			s.Trigger.Enabled = true
+			s.Features.Transcribe.Enhance = false
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			var svc *Service
+			var status, res Result
+			var cancelErr error
+			tryCancel := func() {
+				status = svc.Status()
+				res, cancelErr = svc.Trigger(ctx, Request{Action: ActionCancel})
+			}
+			text := stubText{onPaste: tryCancel}
+			if at == "focus" {
+				text = stubText{onFocus: tryCancel}
+			}
+			svc, _, _ = newTestService(t, &s, text)
+			start, err := svc.Trigger(ctx, Request{Feature: "transcribe", Action: ActionStart})
+			if err != nil {
+				t.Fatal(err)
+			}
+			end, err := svc.Trigger(ctx, Request{Action: ActionStop, Wait: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if status.State != "delivering" || status.Text != "" || res.SessionID != start.SessionID || res.Text != "" {
+				t.Fatalf("status=%+v cancel=%+v", status, res)
+			}
+			if at == "focus" {
+				if cancelErr != nil || !res.OK || res.State != "cancelled" || end.OK || end.State != "cancelled" || end.Text != "" || end.Delivered {
+					t.Fatalf("cancel=%+v err=%v end=%+v", res, cancelErr, end)
+				}
+				return
+			}
+			if cancelErr == nil || res.Error == "" || res.OK || res.State != "delivering" {
+				t.Fatalf("late cancel=%+v err=%v", res, cancelErr)
+			}
+			if !end.OK || end.State != "done" || !end.Delivered || end.Text != "hello from trigger" || svc.Status().Text != end.Text {
+				t.Fatalf("end=%+v", end)
+			}
+		})
+	}
+}
+
 func TestSocketServerEndToEnd(t *testing.T) {
 	s := settings.Defaults()
 	s.Features.Transcribe.Enhance = false
 	s.Trigger.Enabled = true
-	svc, _, _ := newTestService(t, &s)
+	svc, _, _ := newTestService(t, &s, stubText{})
 
 	home := t.TempDir()
 	srv, err := Listen(home, "", svc, nil)
@@ -297,5 +352,14 @@ func TestSocketServerEndToEnd(t *testing.T) {
 	})
 	if err != nil || fresp.OK || !strings.Contains(fresp.Error, "device_not_found") {
 		t.Fatalf("unknown device fallback=fail: resp=%+v err=%v", fresp, err)
+	}
+}
+
+func TestDeliveryRequiresConfirmedOutput(t *testing.T) {
+	for _, s := range []session.Snapshot{{}, {Inserted: true}, {Copied: true}, {Card: true}, {Try: true}} {
+		s.State, s.Result = session.Done, "hello"
+		if res := resultFromEnded(s); !res.OK || res.Text != s.Result || res.Delivered != (s.Inserted || s.Copied) {
+			t.Errorf("snapshot %+v: result %+v", s, res)
+		}
 	}
 }

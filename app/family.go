@@ -2,8 +2,8 @@ package main
 
 // VoxtMini in the ActNow family (internal/actnow, the family spec): the
 // family directory opened once the single-instance lock is held, before
-// the models (their library is the family's, $HUB); then, off the main
-// thread, the first start's migration, the manifest, the discovery of the
+// the models (their library is the family's, $HUB); then, before App.Run,
+// the first start's migration, the manifest, the discovery of the
 // other apps and the notifications it follows. VoxtMini reads the family
 // again when it comes to the front, as notifications are only hints.
 // Nothing here stops VoxtMini: a failure is logged.
@@ -60,7 +60,7 @@ func (a *app) openFamily() {
 
 // startFamily runs the first start's migration (once), writes the
 // manifest, discovers the other apps and follows the family's
-// notifications; off the main thread.
+// notifications. At launch a.async runs inline: there's no window yet.
 func (a *app) startFamily() {
 	if a.famStarted || a.fam == nil {
 		return
@@ -74,6 +74,7 @@ func (a *app) startFamily() {
 		// the claims are counted: its claims, keys and manifest.
 		if got, err := fam.AdoptOld(ctx, func(id string) bool { _, ok := models.Lookup(id); return ok }); err != nil {
 			log.Printf("family: the old bundle id's files: %v", err)
+			m.Refresh() // some claims may have moved even on error
 		} else if got.Any() {
 			log.Printf("family: took over %s's files: %d claims, %d shared keys, manifest removed %v", actnow.OldBundleID, got.Claims, got.Keys, got.Manifest)
 			m.Refresh()

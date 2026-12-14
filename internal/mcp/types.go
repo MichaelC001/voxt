@@ -36,9 +36,6 @@ type ClientGrant struct {
 
 // Client looks up key's grant in p.
 func (p Policy) Client(key string) (ClientGrant, bool) {
-	if p.Clients == nil {
-		return ClientGrant{}, false
-	}
 	g, ok := p.Clients[key]
 	return g, ok
 }
@@ -125,10 +122,10 @@ type ModelSummary struct {
 
 // HistoryQuery filters history entries.
 type HistoryQuery struct {
-	Kind   string
-	Query  string
-	Limit  int
-	Cursor string
+	Kind   string `json:"kind,omitempty" jsonschema:"Filter: transcribe, translate, or rewrite"`
+	Query  string `json:"query,omitempty" jsonschema:"Text search query"`
+	Limit  int    `json:"limit,omitempty" jsonschema:"Max entries (1-50, default 20)"`
+	Cursor string `json:"cursor,omitempty" jsonschema:"Pagination cursor from previous page"`
 }
 
 // HistoryPage is one page of history summaries.
@@ -276,11 +273,11 @@ type Microphone struct {
 
 // TranscribeRequest invokes VoxtMini's speech recognition pipeline.
 type TranscribeRequest struct {
-	AudioPath   string
-	ModelID     string
-	Cleanup     bool
-	Language    string
-	AllowRemote bool
+	AudioPath   string `json:"audio_path" jsonschema:"Absolute path to local audio file"`
+	ModelID     string `json:"model_id,omitempty" jsonschema:"Optional model id (default: automatic local)"`
+	Cleanup     bool   `json:"cleanup,omitempty" jsonschema:"Run LLM cleanup after recognition"`
+	Language    string `json:"language,omitempty" jsonschema:"Optional language hint: en, zh, or ja"`
+	AllowRemote bool   `json:"-"` // Set only by server policy.
 }
 
 // TranscribeResult is returned by transcribe_audio.
@@ -294,10 +291,10 @@ type TranscribeResult struct {
 
 // TranslateRequest invokes VoxtMini's translation pipeline.
 type TranslateRequest struct {
-	Text           string
-	TargetLanguage string
-	ModelID        string
-	AllowRemote    bool
+	Text           string `json:"text" jsonschema:"Source text to translate"`
+	TargetLanguage string `json:"target_language" jsonschema:"Target language: en, zh, zh-Hans, or ja"`
+	ModelID        string `json:"model_id,omitempty" jsonschema:"Optional model id (default: automatic local)"`
+	AllowRemote    bool   `json:"-"` // Set only by server policy.
 }
 
 // TranslateResult is returned by translate_text.
@@ -311,10 +308,10 @@ type TranslateResult struct {
 
 // RewriteRequest invokes VoxtMini's rewrite pipeline.
 type RewriteRequest struct {
-	Instruction string
-	Text        string
-	ModelID     string
-	AllowRemote bool
+	Instruction string `json:"instruction" jsonschema:"Editing or generation instruction"`
+	Text        string `json:"text,omitempty" jsonschema:"Optional source text to rewrite"`
+	ModelID     string `json:"model_id,omitempty" jsonschema:"Optional model id (default: automatic local)"`
+	AllowRemote bool   `json:"-"` // Set only by server policy.
 }
 
 // RewriteResult is returned by rewrite_text.
@@ -327,10 +324,10 @@ type RewriteResult struct {
 
 // ChatRequest invokes a language model directly.
 type ChatRequest struct {
-	Prompt      string
-	System      string
-	ModelID     string
-	AllowRemote bool
+	Prompt      string `json:"prompt" jsonschema:"User prompt"`
+	System      string `json:"system,omitempty" jsonschema:"Optional system prompt"`
+	ModelID     string `json:"model_id,omitempty" jsonschema:"Optional model id (default: automatic local)"`
+	AllowRemote bool   `json:"-"` // Set only by server policy.
 }
 
 // ChatResult is returned by chat_model.
@@ -343,11 +340,11 @@ type ChatResult struct {
 
 // TriggerRequest starts, stops, toggles, or cancels a recording session.
 type TriggerRequest struct {
-	Feature        string // "transcribe" | "translate" | "rewrite"
-	Action         string // "start" | "stop" | "toggle" | "cancel"
-	Device         string // optional microphone UID or name
-	TargetLanguage string // optional: "en" | "zh" | "ja"
-	Deliver        string // optional: "cursor" | "clipboard" | "card"
+	Feature        string `json:"feature" jsonschema:"Feature: transcribe, translate, or rewrite"`
+	Action         string `json:"action" jsonschema:"Action: start, stop, toggle, or cancel"`
+	Device         string `json:"device,omitempty" jsonschema:"Optional microphone UID or name"`
+	TargetLanguage string `json:"target_language,omitempty" jsonschema:"Optional target language for translate: en, zh-Hans, ja"`
+	Deliver        string `json:"deliver,omitempty" jsonschema:"Optional delivery: cursor, clipboard, or card"`
 }
 
 // TriggerResult is returned by trigger_session.

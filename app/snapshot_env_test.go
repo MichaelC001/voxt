@@ -159,4 +159,7 @@ func pinStorage(a *app) {
 			r.data += r.cats[i].bytes
 		}
 	}
+	// MyGo 1.0 retains the built labels. Invalidate them so the snapshot
+	// shows the pinned sizes rather than the first real SQLite measurement.
+	a.bump()
 }

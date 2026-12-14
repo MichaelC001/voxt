@@ -30,63 +30,31 @@ const (
 // slowMic is a microphone start worth a warning in the log.
 const slowMic = time.Second
 
-// waitOf is what s waits for: macOS's microphone prompt at once (until
-// the first audio); otherwise nothing before Config.WaitNote passed (a
-// short wait is not worth a word), the microphone while recording
-// without audio, then the speech model while it starts (r.opening).
-func (r *run) waitOf(s *Snapshot) Wait {
-	if r.req.MicPrompt && s.State == Recording && s.HeardAt.IsZero() {
-		return WaitPermission
-	}
-	switch {
-	case s.State == Recording && s.HeardAt.IsZero():
-		if r.micWaitDue.Load() {
-			return WaitMic
-		}
-	case (s.State == Recording || s.State == Recognizing) && r.opening.Load():
-		if r.modelWaitDue.Load() {
-			return WaitModel
-		}
-	}
-	return WaitNone
-}
-
-// noteWait updates Snapshot.Waiting.
-func (r *run) noteWait() {
+// setWait publishes the startup delay. The first frame and the mic timer
+// can race, so check HeardAt under the same lock that publishes it.
+func (r *run) setWait(w Wait) {
 	r.m.update(r, func(s *Snapshot) {
-		if w := r.waitOf(s); w != s.Waiting {
+		if w != WaitMic || s.HeardAt.IsZero() {
 			s.Waiting = w
 		}
 	})
 }
 
-// setOpening records whether the speech model is still starting, and
-// what the snapshot waits for.
-func (r *run) setOpening(v bool) {
-	if r.opening.Swap(v) != v {
-		r.noteWait()
-	}
-}
-
-// waitTimer fires once Config.WaitNote has passed since the session
-// started (nil channel when it has).
-func (r *run) waitTimer(started time.Time) <-chan time.Time {
-	left := r.m.cfg.WaitNote - r.now().Sub(started)
-	if left <= 0 {
-		r.micWaitDue.Store(true)
-		return nil
-	}
-	return time.After(left)
-}
-
-// micTimer fires when the microphone has had Config.MicStartLimit to
-// give its first audio; nil while macOS asks for it (the user answers
-// in their own time).
-func (r *run) micTimer() <-chan time.Time {
+// micTimers: show a note after WaitNote from the shortcut, then fail
+// after MicStartLimit from capture start. Neither while macOS asks for
+// permission: show that at once and let the user take their time.
+func (r *run) micTimers() (note, limit <-chan time.Time) {
 	if r.req.MicPrompt {
-		return nil
+		r.logf("info", "macOS asks for the microphone: the recording starts once the user answers")
+		return nil, nil
 	}
-	return time.After(r.m.cfg.MicStartLimit)
+	left := r.m.cfg.WaitNote - r.now().Sub(r.m.Current().StartedAt)
+	if left <= 0 {
+		r.setWait(WaitMic)
+	} else {
+		note = time.After(left)
+	}
+	return note, time.After(r.m.cfg.MicStartLimit)
 }
 
 // heardAudio marks the microphone's first audio (onAudio, on the

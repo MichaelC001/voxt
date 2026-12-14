@@ -19,6 +19,7 @@ import (
 	"context"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo/style"
@@ -58,15 +59,17 @@ type remoteState struct {
 	// rmKeyErr are the accounts whose key could not be read, and why.
 	rmKeyErr map[string]string
 	// rmTests are the last connection tests, by account.
-	rmTests map[string]providerTest
+	rmTests map[string]*providerTest
 	rmDlg   providerDialog
 }
 
-// providerTest is a connection test running or done.
+// The card and dialog share one test. A late completion only fills its
+// own result, never a later test or a reopened dialog.
 type providerTest struct {
-	running bool
-	res     providers.TestResult
+	res *providers.TestResult
 }
+
+func (t *providerTest) running() bool { return t != nil && t.res == nil }
 
 // remoteAccounts are the Keychain accounts of every service set up.
 func remoteAccounts(s settings.Settings) []string {
@@ -159,14 +162,12 @@ func (a *app) providerCards(kind providers.Kind, mine, rest []providers.Preset) 
 }
 
 // providerState is a card's state line: its dot's colour and text.
-func (a *app) providerState(kind providers.Kind, p settings.Provider, configured bool) (style.Color, string) {
-	c := ui.Current()
-	k := tok(curTheme(c))
-	acc := providers.Account(kind, p.ID)
-	if _, read := a.keyMask(acc); configured && !read {
+func providerState(missing string, checking bool, tr *providerTest) (style.Color, string) {
+	k := tok(curTheme(ui.Current()))
+	if checking {
 		return k.G[5], i18n.T("Checking…")
 	}
-	switch providers.Missing(kind, p, configured, a.hasKey(acc)) {
+	switch missing {
 	case providers.MissingSetup:
 		return k.G[5], i18n.T("Not set up")
 	case providers.MissingOff:
@@ -176,7 +177,7 @@ func (a *app) providerState(kind providers.Kind, p settings.Provider, configured
 	case providers.MissingEndpoint:
 		return k.Warning, i18n.T("No endpoint")
 	}
-	if tr, ok := a.rmTests[acc]; ok && !tr.running && tr.res.Err != nil {
+	if tr != nil && tr.res != nil && tr.res.Err != nil {
 		return k.Danger, i18n.T("Test failed")
 	}
 	return k.Success, i18n.T("Ready")
@@ -192,8 +193,9 @@ func (a *app) providerCard(kind providers.Kind, pr providers.Preset, w float32) 
 	p, configured := providers.Setup(a.prefs, kind, pr.ID)
 	name := uitext.ProviderName(kind, p)
 	acc := providers.Account(kind, p.ID)
-	dot, state := a.providerState(kind, p, configured)
-	missing := providers.Missing(kind, p, configured, a.hasKey(acc))
+	mask, read := a.keyMask(acc)
+	missing := providers.Missing(kind, p, configured, mask != "")
+	dot, state := providerState(missing, configured && !read, a.rmTests[acc])
 	hideKey := settings.HiddenRemote(string(kind), pr.ID)
 	hidden := a.prefs.Models.IsHidden(hideKey)
 	attrs := []style.Attr{
@@ -209,8 +211,21 @@ func (a *app) providerCard(kind providers.Kind, pr providers.Preset, w float32) 
 	if hidden {
 		attrs = append(attrs, style.Opacity(0.6))
 	}
-	b := ui.ButtonBase().Key("rm-card-" + acc).Style(attrs...).Label(name).Tooltip(i18n.T("Set up %s", name)).
-		ContextMenu(func(m *ui.Menu) { a.providerMenu(m, kind, pr.ID, p, configured, missing, hideKey, name) })
+	open := func() { a.openProviderDialog(kind, pr.ID) }
+	menu := func(m *ui.Menu) {
+		label := i18n.T("Set up")
+		if configured {
+			label = i18n.T("Settings")
+		}
+		m.Item(label).OnClick(open)
+		if configured && missing == "" {
+			m.Item(i18n.T("Test")).Disabled(a.rmTests[acc].running()).OnClick(func() {
+				a.testProvider(kind, p, nil)
+			})
+		}
+		a.hideMenu(m, hideKey, name)
+	}
+	b := ui.ButtonBase().Key("rm-card-" + acc).Style(attrs...).Label(name).Tooltip(i18n.T("Set up %s", name)).ContextMenu(a.popupMenu(menu))
 	b.Children(func() {
 		ui.Column().Style(style.Gap(px(t, 6)), style.Grow(1), style.MinWidth(0)).Children(func() {
 			// The name on one line (all of it in the tooltip), then ⋯.
@@ -220,9 +235,7 @@ func (a *app) providerCard(kind providers.Kind, pr providers.Preset, w float32) 
 				if hidden {
 					tagChip(i18n.T("Hidden"))
 				}
-				moreMenu(i18n.T("More actions for %s", name), func(m *ui.Menu) {
-					a.providerMenu(m, kind, pr.ID, p, configured, missing, hideKey, name)
-				}).Key("rm-more-" + acc)
+				a.moreMenu(i18n.T("More actions for %s", name), menu).Key("rm-more-" + acc)
 			})
 			model := providers.Model(kind, p)
 			if model == "" {
@@ -238,7 +251,6 @@ func (a *app) providerCard(kind providers.Kind, pr providers.Preset, w float32) 
 				if !configured {
 					return // the rest shows once it is set up
 				}
-				mask, read := a.keyMask(acc)
 				switch {
 				case mask != "":
 					iconMark(icons.KeyMinimalisticSquare, k.Text2, mask)
@@ -252,9 +264,7 @@ func (a *app) providerCard(kind providers.Kind, pr providers.Preset, w float32) 
 				}
 				switch missing {
 				case "":
-					if tr, ok := a.rmTests[acc]; ok {
-						testStatus(tr, false)
-					}
+					testStatus(a.rmTests[acc], false)
 				case providers.MissingKey:
 				default:
 					ui.Text(state).Style(style.FontSize(px(t, fsCaption)), style.TextColor(k.Text3), style.SingleLine(true), style.NoShrink(true))
@@ -262,27 +272,7 @@ func (a *app) providerCard(kind providers.Kind, pr providers.Preset, w float32) 
 			})
 		})
 	})
-	b.OnClick(func() {
-		a.openProviderDialog(kind, pr.ID)
-	})
-}
-
-// providerMenu is a service card's ⋯ and context menu: its dialog,
-// a connection test once it is set up, hiding it.
-func (a *app) providerMenu(m *ui.Menu, kind providers.Kind, id string, p settings.Provider, configured bool, missing, hideKey, name string) {
-	label := i18n.T("Set up")
-	if configured {
-		label = i18n.T("Settings")
-	}
-	m.Item(label).OnClick(func() {
-		a.openProviderDialog(kind, id)
-	})
-	if configured && missing == "" {
-		m.Item(i18n.T("Test")).Disabled(a.rmTests[providers.Account(kind, id)].running).OnClick(func() {
-			a.testProvider(kind, p)
-		})
-	}
-	a.hideMenu(m, hideKey, name) // models_hide.go
+	b.OnClick(open)
 }
 
 // remoteProxy is the family's network.proxy rule now (any goroutine:
@@ -297,23 +287,35 @@ func (a *app) remoteProxy() func() func(*http.Request) (*url.URL, error) {
 	}
 }
 
-// testProvider runs a connection test of a saved setup.
-func (a *app) testProvider(kind providers.Kind, p settings.Provider) {
+// testProvider tests a card's setup (d nil) or a draft. An unsaved
+// key choice takes precedence over the saved key, read off the UI thread.
+func (a *app) testProvider(kind providers.Kind, p settings.Provider, d *providerDialog) {
 	acc := providers.Account(kind, p.ID)
 	if a.rmTests == nil {
-		a.rmTests = map[string]providerTest{}
+		a.rmTests = map[string]*providerTest{}
 	}
-	a.rmTests[acc] = providerTest{running: true}
-	a.bump()
+	tr := &providerTest{}
+	a.rmTests[acc] = tr
 	keys, proxy, logs := a.rkeys, a.remoteProxy(), a.logs
+	getKey := func() (string, error) { return keys.Get(acc) }
+	if d != nil {
+		d.test = tr
+		if typed := strings.TrimSpace(d.key); typed != "" || d.removeKey {
+			getKey = func() (string, error) { return typed, nil }
+		} else if cs := a.famKeys.Load(); d.fam.chosen && d.fam.vendor != "" && cs != nil {
+			vendor := d.fam.vendor
+			getKey = func() (string, error) { return cs.Secret(context.Background(), vendor) }
+		}
+	}
+	a.bump()
 	a.async(func() {
-		key, err := keys.Get(acc)
+		key, err := getKey()
 		res := providers.TestResult{Err: err, At: time.Now()}
 		if err == nil {
 			res = runProviderTest(context.Background(), kind, p, providers.Env{Key: key, Proxy: proxy()})
 		}
 		logTest(logs, kind, p, res, key)
-		a.post(func() { a.rmTests[acc] = providerTest{res: res} })
+		a.post(func() { tr.res = &res })
 	})
 }
 

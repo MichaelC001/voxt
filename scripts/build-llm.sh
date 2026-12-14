@@ -67,7 +67,7 @@ if ! xcodebuild build -scheme VoxtMiniLLM -configuration Release -destination "p
   echo "xcodebuild failed" >&2
   exit 1
 fi
-grep -E "^/.*/llm/Sources/.*warning:" "$log" | sort -u || true
+grep -E "^/.*/(llm|swift-wire)/Sources/.*warning:" "$log" | sort -u || true
 embedded="$(grep -a -A1 '<key>CFBundleShortVersionString</key>' "$PRODUCTS/voxtmini-llm" | sed -n 's/.*<string>\(.*\)<\/string>.*/\1/p' | head -1)"
 if [[ "$embedded" != "$llm_version" ]]; then
   echo "voxtmini-llm was linked with version ${embedded:-none}, not $llm_version" >&2

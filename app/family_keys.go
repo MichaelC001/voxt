@@ -89,7 +89,7 @@ func (a *app) sharedKeysChanged() {
 	}
 	slices.Sort(accounts)
 	a.loadRemoteKeys(accounts)
-	if a.rmDlg.open {
+	if a.rmDlg.preset != nil {
 		a.loadDialogFamily()
 	}
 }
@@ -107,7 +107,6 @@ type dialogFamily struct {
 	chosen bool               // "Use this key" was clicked in this dialog
 	joined bool               // … which made VoxtMini a user (undone on Cancel)
 	other  bool               // "Enter another key": the offer set aside
-	read   bool               // the offer was read once
 }
 
 // dialogVendor is the family vendor of the dialog's service as its form
@@ -117,7 +116,7 @@ func (a *app) dialogVendor() string {
 	if a.famKeys.Load() == nil {
 		return ""
 	}
-	v, ok := actnow.Vendor(providers.Account(d.kind, d.id), strings.TrimSpace(d.endpoint))
+	v, ok := actnow.Vendor(providers.Account(d.preset.Kind, d.preset.ID), strings.TrimSpace(d.endpoint))
 	if !ok {
 		return ""
 	}
@@ -133,16 +132,15 @@ func (a *app) loadDialogFamily() {
 	if d.fam.vendor == "" || cs == nil {
 		return
 	}
-	kind, id, vendor := d.kind, d.id, d.fam.vendor
+	pr, vendor := d.preset, d.fam.vendor
 	a.async(func() {
 		e, ok := cs.Offer(vendor)
 		others := cs.OtherUsers(vendor)
 		a.post(func() {
-			d := &a.rmDlg
-			if !d.open || d.kind != kind || d.id != id || d.fam.vendor != vendor {
+			if d.preset != pr || d.fam.vendor != vendor {
 				return
 			}
-			d.fam.offer, d.fam.read = nil, true
+			d.fam.offer = nil
 			if ok {
 				d.fam.offer = &e
 			}
@@ -182,7 +180,7 @@ func (a *app) shareShown(mask string) bool {
 // that reads it.
 func (a *app) useSharedKey() {
 	d := &a.rmDlg
-	cs, vendor, kind, id := a.famKeys.Load(), d.fam.vendor, d.kind, d.id
+	cs, vendor, pr := a.famKeys.Load(), d.fam.vendor, d.preset
 	if cs == nil || vendor == "" {
 		return
 	}
@@ -190,8 +188,10 @@ func (a *app) useSharedKey() {
 	a.async(func() {
 		_, err := cs.Use(context.Background(), vendor)
 		a.post(func() {
-			d := &a.rmDlg
-			if !d.open || d.kind != kind || d.id != id {
+			if d.preset != pr {
+				if err == nil && !wasUsing {
+					a.dialogClosed(dialogFamily{vendor: vendor, joined: true})
+				}
 				return
 			}
 			if err != nil {
@@ -257,8 +257,8 @@ type keyPlan struct {
 // dialogKeyPlan is the plan of saving p from the dialog.
 func (a *app) dialogKeyPlan(p settings.Provider, label string) keyPlan {
 	d := &a.rmDlg
-	saved, _ := providers.Setup(a.prefs, d.kind, p.ID)
-	acc := providers.Account(d.kind, p.ID)
+	saved, _ := providers.Setup(a.prefs, d.preset.Kind, p.ID)
+	acc := providers.Account(d.preset.Kind, p.ID)
 	old := actnow.RefVendor(saved)
 	pl := keyPlan{acc: acc, label: label, p: p, keys: a.rkeys, cs: a.famKeys.Load(),
 		oldVendor: old, oldInUse: old != "" && a.vendorInUse(old, acc), vendor: a.dialogVendor(),

@@ -12,13 +12,19 @@ type Caller interface {
 	Call(ctx context.Context, id, method string, params any, notify func(proto.Message)) (json.RawMessage, error)
 }
 
+// The real supervisor can pass decoded frames directly. Other callers
+// deliver all notifications through Call, including PCM.
+type captureCaller interface {
+	CallCapture(ctx context.Context, id string, params proto.CaptureParams, notify func(proto.Message), pcm func(*proto.PCMParams)) (json.RawMessage, error)
+}
+
 // HelperAudio is the microphone through the helper (capture.start as a
 // job named by the session's id, capture.stop).
 type HelperAudio struct{ H Caller }
 
 func (h HelperAudio) Record(ctx context.Context, id string, p proto.CaptureParams, fn func(AudioEvent)) (proto.CaptureResult, error) {
 	var out proto.CaptureResult
-	raw, err := h.H.Call(ctx, id, proto.MethodCaptureStart, p, func(m proto.Message) {
+	notify := func(m proto.Message) {
 		var ev AudioEvent
 		switch m.Method {
 		case proto.MethodCapturePCM:
@@ -45,7 +51,14 @@ func (h HelperAudio) Record(ctx context.Context, id string, p proto.CaptureParam
 			return
 		}
 		fn(ev)
-	})
+	}
+	var raw json.RawMessage
+	var err error
+	if fast, ok := h.H.(captureCaller); ok {
+		raw, err = fast.CallCapture(ctx, id, p, notify, func(frame *proto.PCMParams) { fn(AudioEvent{PCM: frame}) })
+	} else {
+		raw, err = h.H.Call(ctx, id, proto.MethodCaptureStart, p, notify)
+	}
 	if err != nil {
 		return out, err
 	}

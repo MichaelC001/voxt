@@ -178,12 +178,8 @@ func (cfg ProviderConfig) Resolve() (Preset, error) {
 	}
 	if len(cfg.Headers) > 0 {
 		h := map[string]string{}
-		for k, v := range p.Headers {
-			h[k] = v
-		}
-		for k, v := range cfg.Headers {
-			h[k] = v
-		}
+		maps.Copy(h, p.Headers)
+		maps.Copy(h, cfg.Headers)
 		p.Headers = h
 	}
 	p.BaseURL = strings.TrimRight(p.BaseURL, "/")

@@ -3,9 +3,7 @@ package helper
 import (
 	"context"
 	"encoding/json"
-	"io"
 	"log"
-	"os/exec"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -57,19 +55,14 @@ type supervisor struct {
 
 // proc is one helper process.
 type proc struct {
-	s      *supervisor
-	cmd    *exec.Cmd
-	stdin  io.WriteCloser
-	tail   *procio.Tail
+	s *supervisor
+	procio.Process
 	exited chan struct{}
 
-	writeMu sync.Mutex
 	mu      sync.Mutex
-	pending map[string]*call
-	closed  bool
+	pending map[string]*call // nil after exit
 
-	helloDone   atomic.Bool
-	intentional atomic.Bool // stopped on purpose: no failure, no restart
+	pcmCalls atomic.Int32 // calls accepting typed frames; a hint, not used for routing
 	// Set before the process is killed for a reason of the supervisor.
 	failReason FailReason
 	failErr    string
@@ -79,20 +72,11 @@ type proc struct {
 type call struct {
 	method   string
 	notify   func(proto.Message)
+	pcm      func(*proto.PCMParams)
 	done     chan struct{}
-	resp     proto.Message
+	result   json.RawMessage
 	err      error
 	answered time.Time // when the reader read the response line
-}
-
-func (c *call) result() (json.RawMessage, error) {
-	if c.err != nil {
-		return nil, c.err
-	}
-	if c.resp.Error != nil {
-		return nil, c.resp.Error
-	}
-	return c.resp.Result, nil
 }
 
 func (s *supervisor) Start(ctx context.Context) error {
@@ -129,12 +113,22 @@ func (s *supervisor) Status() Status {
 }
 
 func (s *supervisor) Call(ctx context.Context, id, method string, params any, notify func(proto.Message)) (json.RawMessage, error) {
+	return s.invoke(ctx, id, method, params, &call{notify: notify})
+}
+
+// CallCapture is Call with a second callback for frames we can decode
+// directly. Other notifications (including noncanonical PCM) go to notify.
+func (s *supervisor) CallCapture(ctx context.Context, id string, params proto.CaptureParams, notify func(proto.Message), pcm func(*proto.PCMParams)) (json.RawMessage, error) {
+	return s.invoke(ctx, id, proto.MethodCaptureStart, params, &call{notify: notify, pcm: pcm})
+}
+
+func (s *supervisor) invoke(ctx context.Context, id, method string, params any, c *call) (json.RawMessage, error) {
 	tr := Trace{ID: id, Method: method, Start: time.Now()}
 	p, err := s.readyProc(ctx)
 	tr.Ready = time.Since(tr.Start)
 	var raw json.RawMessage
 	if err == nil {
-		raw, err = p.call(ctx, id, method, params, notify, &tr)
+		raw, err = p.call(ctx, id, method, params, c, &tr)
 	}
 	tr.Returned = time.Since(tr.Start)
 	if err != nil {
@@ -173,8 +167,7 @@ func (s *supervisor) Restart() error {
 	}
 	s.mu.Unlock()
 	if p != nil {
-		p.intentional.Store(true)
-		p.kill()
+		p.Kill()
 		<-p.exited
 	}
 	s.spawn(false)
@@ -189,9 +182,6 @@ func (s *supervisor) Stop() {
 		s.timer = nil
 	}
 	p := s.proc
-	if p != nil {
-		p.intentional.Store(true)
-	}
 	s.proc = nil
 	s.status.State, s.status.PID, s.status.Hello = Stopped, 0, nil
 	s.status.RestartAt, s.status.Since = time.Time{}, time.Now()
@@ -201,16 +191,9 @@ func (s *supervisor) Stop() {
 	st := s.statusLocked()
 	s.mu.Unlock()
 	if p != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-		p.call(ctx, "", proto.MethodShutdown, nil, nil, &Trace{Start: time.Now()})
-		cancel()
-		p.stdin.Close()
-		select {
-		case <-p.exited:
-		case <-time.After(3 * time.Second):
-			p.kill()
-			<-p.exited
-		}
+		p.Shutdown(p.exited, func(ctx context.Context) {
+			p.call(ctx, "", proto.MethodShutdown, nil, nil, &Trace{Start: time.Now()})
+		}, p.Kill)
 	}
 	s.publish(st)
 }

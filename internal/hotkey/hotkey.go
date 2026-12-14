@@ -129,12 +129,11 @@ func Parse(keys string) (Chord, error) {
 	if keys == "" {
 		return Chord{}, ErrEmpty
 	}
-	parts := strings.Split(keys, "+")
 	if strings.HasSuffix(keys, "++") { // "Control+Option++" is unlikely, but "+" is not a key here
 		return Chord{}, fmt.Errorf("%w: +", ErrUnknown)
 	}
 	c := Chord{Mods: map[string]string{}}
-	for _, raw := range parts {
+	for raw := range strings.SplitSeq(keys, "+") {
 		p := strings.TrimSpace(raw)
 		if p == "" {
 			return Chord{}, fmt.Errorf("%w in %q", ErrUnknown, keys)
@@ -278,6 +277,9 @@ const (
 
 // Features lists the three features in the settings' order.
 var Features = []string{Transcribe, Translate, Rewrite}
+
+// AllFeatures includes Paste last for checks and shortcut editors.
+var AllFeatures = append(Features, PasteLast)
 
 // ID is a feature binding's id: "transcribe/0".
 func ID(feature string, i int) string { return feature + "/" + strconv.Itoa(i) }

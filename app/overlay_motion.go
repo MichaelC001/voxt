@@ -91,7 +91,7 @@ func (a *app) overlayShape() layout.Shape {
 	}
 	a.syncOverlayMaterial()
 	if !m.Moving() && (a.ov.roomW != a.ov.w || a.ov.roomH != a.ov.h) {
-		a.post(a.overlaySettle)
+		a.dispatch(a.overlaySettle)
 	}
 	return s
 }

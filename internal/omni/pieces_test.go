@@ -95,6 +95,44 @@ func TestLivePieces(t *testing.T) {
 	}
 }
 
+// Finish waits for the piece already in flight. Its tail must include
+// everything sent during that request, plus the piece itself on failure.
+func TestLiveFinishDuringPiece(t *testing.T) {
+	t.Parallel()
+	for _, fail := range []int{0, 1} {
+		f := newFake(t, omnitest.Opts{Delay: 200 * time.Millisecond, FailFrom: fail}, nil)
+		st, err := piecesASR(t, f).Open(context.Background(), asr.StreamRequest{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		pcm := speechAndPauses(2)[:26*previewChunk] // short enough to compact on success
+		sendAll(t, st, pcm[:20*previewChunk])
+		eventually(t, "a piece", func() bool { return len(f.records("final")) > 0 })
+		sendAll(t, st, pcm[20*previewChunk:])
+		if err := st.Finish(); err != nil {
+			t.Fatal(err)
+		}
+		evs := drain(t, st)
+		last := evs[len(evs)-1]
+		finals := f.records("final")
+		if len(finals) != 2 {
+			t.Fatalf("requests: %+v", finals)
+		}
+		want := len(pcm) / 2
+		if fail == 0 {
+			want -= finals[0].Samples
+			if last.Kind != asr.EventFinal || last.Result.Duration != asr.Duration(pcm, sampleRate) {
+				t.Fatalf("final %+v", last)
+			}
+		} else if last.Kind != asr.EventError {
+			t.Fatalf("expected failure: %+v", last)
+		}
+		if finals[1].Samples != want {
+			t.Fatalf("tail: %d samples, want %d", finals[1].Samples, want)
+		}
+	}
+}
+
 // TestLiveNoPiecesWhenShort: a recording shorter than PiecesAfter keeps
 // one Final over everything.
 func TestLiveNoPiecesWhenShort(t *testing.T) {

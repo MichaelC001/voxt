@@ -312,54 +312,80 @@ func StripThinking(s string) string {
 // thinkFilter hides a leading reasoning block (thinkTags) from stream
 // deltas.
 type thinkFilter struct {
-	emit  func(string)
-	buf   strings.Builder
-	tag   *[2]string
-	state int // 0 deciding, 1 inside think, 2 passing through, 3 after think (trim leading space)
+	emit    func(string)
+	buf     strings.Builder // only while deciding if this is a reasoning block
+	skipped int             // leading whitespace already checked
+	closing string          // closing tag still to match
+	matched int             // bytes matched at the end of the last delta
+	passing bool
+	trim    bool // strip whitespace between the block and the answer
 }
 
-func (f *thinkFilter) reset() { f.buf.Reset(); f.state, f.tag = 0, nil }
+func (f *thinkFilter) reset() { *f = thinkFilter{emit: f.emit} }
 
 func (f *thinkFilter) write(s string) {
-	switch f.state {
-	case 2:
+	if f.passing {
 		f.emit(s)
 		return
-	case 3:
-		s = strings.TrimLeft(s, " \t\r\n")
-		if s != "" {
-			f.state = 2
-			f.emit(s)
-		}
-		return
 	}
-	f.buf.WriteString(s)
-	b := f.buf.String()
-	if f.state == 0 {
-		tag, undecided := thinkOpen(strings.TrimLeft(b, " \t\r\n"))
-		switch {
-		case tag != nil:
-			f.state, f.tag = 1, tag
-		case undecided:
-			return
-		default:
-			f.state = 2
-			f.buf.Reset()
-			f.emit(b)
+	if f.closing == "" && !f.trim {
+		// A server may stream the leading whitespace one token at a time.
+		// Inspect only the new suffix, keeping the original for plain replies.
+		if f.buf.Len() != 0 {
+			f.buf.WriteString(s)
+			s = f.buf.String()
+		}
+		prefix := strings.TrimLeft(s[f.skipped:], " \t\r\n")
+		tag, undecided := thinkOpen(prefix)
+		if undecided {
+			if f.buf.Len() == 0 {
+				f.buf.WriteString(s)
+			}
+			f.skipped = len(s) - len(prefix)
 			return
 		}
-	}
-	if i := strings.Index(b, f.tag[1]); i >= 0 {
-		rest := b[i+len(f.tag[1]):]
 		f.buf.Reset()
-		f.state = 3
-		f.write(rest)
+		if tag == nil {
+			f.passing = true
+			f.emit(s)
+			return
+		}
+		s = prefix
+		f.closing = tag[1]
+	}
+	// Neither closing tag contains a second '<'. On a mismatch only a
+	// fresh '<' can restart it. Never retain or rescan a long thought.
+	for !f.trim {
+		if f.matched == 0 {
+			i := strings.IndexByte(s, '<')
+			if i < 0 {
+				return
+			}
+			s = s[i:]
+		}
+		rest := f.closing[f.matched:]
+		if strings.HasPrefix(s, rest) {
+			s = s[len(rest):]
+			f.trim = true
+		} else if strings.HasPrefix(rest, s) {
+			f.matched += len(s)
+			return
+		} else {
+			if f.matched == 0 {
+				s = s[1:]
+			}
+			f.matched = 0
+		}
+	}
+	if s = strings.TrimLeft(s, " \t\r\n"); s != "" {
+		f.passing = true
+		f.emit(s)
 	}
 }
 
 func (f *thinkFilter) flush() {
-	if f.state == 0 && f.buf.Len() > 0 {
+	if f.buf.Len() > 0 {
 		f.emit(f.buf.String())
+		f.buf.Reset()
 	}
-	f.buf.Reset()
 }

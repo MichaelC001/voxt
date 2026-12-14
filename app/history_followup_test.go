@@ -90,7 +90,15 @@ func TestHistoryFollowUpFails(t *testing.T) {
 	tt.Resize(1200, 1600) // the whole details panel in view
 	a.navigate("/history")
 	click(t, tt, "Let's move the design review to Thursday afternoon.")
+	// Like Window.Update, run the callback after the worker has returned
+	// (and deferred context cancellation has run).
+	var queue []func()
+	a.postQueue = func(fn func()) { queue = append(queue, fn) }
 	askIn(t, a, tt, "When?")
+	a.postQueue = nil
+	for _, fn := range queue {
+		fn()
+	}
 	frames(tt)
 	f := &a.hist.ask
 	if f.err == "" || !strings.HasPrefix(f.err, "No answer: ") || f.input != "When?" || len(f.list) != 0 {
@@ -144,4 +152,27 @@ func snapshotFollowUps(a *app, tt *ui.Tester, save func(string)) {
 	a.closeEntry()
 	a.hist.play.open = nil
 	_ = a.lib.store.History().SetFollowUps(ctx, histInserted, nil)
+}
+
+func TestHistoryFollowUpLeave(t *testing.T) {
+	a, _, tt := newTestApp(t)
+	seedHistory(t, a)
+	a.navigate("/history")
+	frames(tt)
+	var pending func()
+	a.postQueue = func(fn func()) { pending = fn }
+	click(t, tt, "Let's move the design review to Thursday afternoon.")
+	a.postQueue = nil
+	a.navigate("/settings/general")
+	frames(tt)
+	if a.hist.ask.id != "" {
+		t.Fatal("read the chat again behind Settings")
+	}
+	a.navigate("/history")
+	frames(tt)
+	rev := a.rev.Peek()
+	pending()
+	if a.rev.Peek() != rev || !a.hist.ask.loaded {
+		t.Fatal("return should load the chat once and ignore the stale result")
+	}
 }

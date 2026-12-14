@@ -54,10 +54,34 @@ final class TextIO: @unchecked Sendable {
         return nil
     }
 
+    // Read only metadata in a batch. Never include AXValue: a large document
+    // must not be copied to determine its length. Some accessibility bridges
+    // support individual reads only, or return an error in a particular slot.
+    private func metadata(_ e: AXUIElement, _ names: [String]) -> [CFTypeRef?] {
+        var values: CFArray?
+        let status = AXUIElementCopyMultipleAttributeValues(e, names as CFArray, [], &values)
+        let batch = values as? [AnyObject]
+        return names.enumerated().map { i, name in
+            if status == .success, let batch, batch.count == names.count {
+                let item = batch[i]
+                if !(item is NSNull), CFGetTypeID(item) != AXValueGetTypeID() || AXValueGetType(item as! AXValue) != .axError {
+                    return item
+                }
+            }
+            var value: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(e, name as CFString, &value) == .success else { return nil }
+            return value
+        }
+    }
+
     private func range(_ e: AXUIElement) -> CFRange? {
-        var v: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(e, kAXSelectedTextRangeAttribute as CFString, &v) == .success, let v,
-              CFGetTypeID(v) == AXValueGetTypeID() else { return nil }
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(e, kAXSelectedTextRangeAttribute as CFString, &value) == .success else { return nil }
+        return selectionRange(value)
+    }
+
+    private func selectionRange(_ value: CFTypeRef?) -> CFRange? {
+        guard let v = value, CFGetTypeID(v) == AXValueGetTypeID() else { return nil }
         var r = CFRange()
         return AXValueGetValue(v as! AXValue, .cfRange, &r) ? r : nil
     }
@@ -75,13 +99,18 @@ final class TextIO: @unchecked Sendable {
         AXUIElementGetPid(e, &p)
         var settable = DarwinBoolean(false)
         AXUIElementIsAttributeSettable(e, kAXValueAttribute as CFString, &settable)
-        let role = string(e, kAXRoleAttribute)
-        let r = range(e)
+        let attrs = metadata(e, [kAXRoleAttribute, kAXSelectedTextRangeAttribute, kAXNumberOfCharactersAttribute])
+        let role = attrs[0] as? String ?? string(e, kAXRoleAttribute)
+        let r = selectionRange(attrs[1])
+        let subrole = string(e, kAXSubroleAttribute)
+        let length = PasteChecker.focusLength(secure: subrole == "AXSecureTextField", count: attrs[2] as? Int) {
+            string(e, kAXValueAttribute)
+        }
         let owner = Int(p) == pid ? frontApp : NSRunningApplication(processIdentifier: p).map(FrontApps.describe)
-        return FocusResult(pid: Int(p), app: owner, role: role, subrole: string(e, kAXSubroleAttribute),
+        return FocusResult(pid: Int(p), app: owner, role: role, subrole: subrole,
                            editable: settable.boolValue || Self.textRoles.contains(role ?? "") || inEditableRegion(e),
                            selection: r.map { TextRange(location: $0.location, length: $0.length) },
-                           valueLength: string(e, kAXValueAttribute)?.utf16.count ?? 0)
+                           valueLength: length)
     }
 
     /// A web page's contenteditable region (WebKit and Chromium name its
@@ -308,11 +337,8 @@ final class TextIO: @unchecked Sendable {
     /// (only the length past 200 000 characters), the selection, the
     /// selected text marker range's digest.
     private func reading(_ e: AXUIElement) -> FieldReading {
-        var count: Int?
-        var v: CFTypeRef?
-        if AXUIElementCopyAttributeValue(e, kAXNumberOfCharactersAttribute as CFString, &v) == .success, let n = v as? Int {
-            count = n
-        }
+        let attrs = metadata(e, [kAXNumberOfCharactersAttribute, kAXSelectedTextRangeAttribute, "AXSelectedTextMarkerRange"])
+        let count = attrs[0] as? Int
         var length: Int?
         var digest: Int?
         if (count ?? 0) <= 200_000, let value = string(e, kAXValueAttribute) {
@@ -322,9 +348,7 @@ final class TextIO: @unchecked Sendable {
             length = count
         }
         var marker: Int?
-        var m: CFTypeRef?
-        if AXUIElementCopyAttributeValue(e, "AXSelectedTextMarkerRange" as CFString, &m) == .success, let m,
-           CFGetTypeID(m) == AXTextMarkerRangeGetTypeID() {
+        if let m = attrs[2], CFGetTypeID(m) == AXTextMarkerRangeGetTypeID() {
             // Opaque markers: their bytes say where (the node and offset).
             let r = m as! AXTextMarkerRange
             var bytes = Data()
@@ -335,7 +359,7 @@ final class TextIO: @unchecked Sendable {
             h.combine(bytes)
             marker = h.finalize()
         }
-        return FieldReading(length: length, digest: digest, selection: range(e).map { TextRange(location: $0.location, length: $0.length) },
+        return FieldReading(length: length, digest: digest, selection: selectionRange(attrs[1]).map { TextRange(location: $0.location, length: $0.length) },
                             marker: marker)
     }
 

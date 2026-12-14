@@ -11,10 +11,10 @@ package main
 // answer records the next instruction for it.
 //
 // The manager runs sessions on goroutines; its snapshots come back
-// through a.post (sessionChanged), newest revision wins. Starting a
-// session checks on the main thread what can be checked without I/O (the
-// helper, a speech model), so that a missing model shows a notice
-// instead of switching the microphone on.
+// through postSession, newest revision wins. Starting a session checks
+// on the main thread what can be checked without I/O (the helper, a
+// speech model), so that a missing model shows a notice instead of
+// switching the microphone on.
 
 import (
 	"context"
@@ -154,7 +154,7 @@ func (a *app) openSessions() {
 		Scene:    a.sceneConfig(), // appenhance.go
 		Self:     os.Getpid(),
 		Activate: func(pid int) bool { ok, _ := activateTarget(pid); return ok },
-		OnChange: func(s session.Snapshot) { a.post(func() { a.sessionChanged(s) }) },
+		OnChange: a.postSession,
 		Log: func(level, msg string) {
 			logs.Append(core.LogEntry{Time: time.Now(), Level: core.Severity(level), Source: sessionSource, Message: msg})
 		},
@@ -164,24 +164,26 @@ func (a *app) openSessions() {
 	a.sess = a.mgr.Current()
 }
 
-// resolver opens a session's local models (off the main thread: opening
-// one may start its runtime). A model that is not installed stays nil:
-// the session says what it lacks when it needs it (a selection to
-// translate needs no speech model).
+// resolver opens a session's models off the main thread. Text in hand
+// needs no ASR: don't start the speech servers or read a remote speech
+// service's key. A missing model stays nil; the session reports it.
 func resolver(lm local.Services) session.Resolver {
-	return func(ctx context.Context, kind session.Kind, s settings.Settings) (session.Services, error) {
+	return func(ctx context.Context, needs session.ModelNeeds, s settings.Settings) (session.Services, error) {
+		kind := needs.Kind
 		f := featureOf(s, string(kind))
 		var svc session.Services
-		p, m, err := lm.ASR(ctx, f.ASR)
-		switch {
-		case err == nil:
+		if needs.Speech {
+			p, m, err := lm.ASR(ctx, f.ASR)
+			if errors.Is(err, local.ErrNotInstalled) {
+				return svc, nil // no speech model: fail before warming the LLM
+			}
+			if err != nil {
+				return svc, err
+			}
 			svc.ASR, svc.ASRInfo = p, sessionModel(m)
-		case !errors.Is(err, local.ErrNotInstalled):
-			return svc, err
-		}
-		if va, ok := svc.ASR.(local.VoiceActivity); ok {
-			// No model: speech is found by energy.
-			svc.VAD = va.VAD()
+			if va, ok := p.(local.VoiceActivity); ok {
+				svc.VAD = va.VAD()
+			}
 		}
 		if kind == store.KindTranscribe && !s.Features.Transcribe.Enhance {
 			return svc, nil
@@ -230,13 +232,17 @@ func (m modelClient) Prefill(ctx context.Context, req llm.Request) error {
 	return nil
 }
 
+func (a *app) postSession(s session.Snapshot) {
+	a.dispatch(func() { a.sessionChanged(s) })
+}
+
 // sessionChanged takes a session's snapshot (the newest wins) and
 // updates the overlay, the shortcuts and the menu bar.
 func (a *app) sessionChanged(s session.Snapshot) {
 	if s.Rev <= a.sess.Rev {
 		return
 	}
-	was := a.sess
+	was, mic := a.sess, a.perms.mic
 	a.sess = s
 	if a.triggerSvc != nil {
 		a.triggerSvc.Notify(s)
@@ -256,15 +262,14 @@ func (a *app) sessionChanged(s session.Snapshot) {
 	for _, fn := range a.afterSession { // events.go: the menu bar, the overlay
 		fn(was, s)
 	}
-	if liveOnly(was, s) {
-		// Its levels, live text or draft: only the Try area's live parts
-		// follow (live.go), not the whole window (an open menu, a word
-		// being composed in a field, the scroll stay).
-		a.bumpLive()
-		return
+	// Only Try shows live values in the main window. Keep its input,
+	// menus and scroll intact while a preview changes.
+	if s.ID != was.ID || s.Kind != was.Kind || s.State != was.State || mic != a.perms.mic || ((s.Try || was.Try) && !liveOnly(was, s)) {
+		a.bump()
 	}
-	a.bump()
-	a.bumpLive()
+	if s.Try || was.Try {
+		a.bumpLive()
+	}
 }
 
 // sessionEnded opens the answer card or shows a notice, and refreshes the

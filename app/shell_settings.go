@@ -13,10 +13,8 @@ import (
 	"context"
 	"reflect"
 	"slices"
-	"strings"
 
 	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/hehehai/VoxtMini/internal/i18n"
 	"github.com/hehehai/VoxtMini/internal/icons"
@@ -83,56 +81,33 @@ type settingsForm struct {
 }
 
 // settingsSection is a section of the settings dialog.
-type settingsSection struct{ id, title, en string }
+type settingsSection struct {
+	id, title, en string
+	icon          icons.Icon
+	view          func(*app)
+}
 
 func settingsSections() []settingsSection {
 	return []settingsSection{
-		{"general", i18n.T("General"), "General language menu bar login"},
-		{"permissions", i18n.T("Permissions"), "Permissions microphone accessibility privacy"},
-		{"audio", i18n.T("Audio"), "Audio microphone input device sounds silence"},
-		{"overlay", i18n.T("Overlay style"), "Overlay style position opacity corners recording pill"},
-		{"shortcuts", i18n.T("Shortcuts"), "Shortcuts hotkeys keys fn"},
-		{"appearance", i18n.T("Appearance"), "Appearance theme size sidebar"},
-		{"privacy", i18n.T("Privacy"), "Privacy history audio logs"},
-		{"integrations", i18n.T("Integrations"), "Integrations mcp trigger cli url external"},
-		{"storage", i18n.T("Storage"), "Storage disk data folder reset"},
-		{"feedback", i18n.T("Feedback"), "Feedback bug report support contact"},
+		{"general", i18n.T("General"), "General language menu bar Dock login", icons.Settings, (*app).generalSettings},
+		{"permissions", i18n.T("Permissions"), "Permissions microphone accessibility privacy", permissionsIcon, (*app).permissionsSettings},
+		{"audio", i18n.T("Audio"), "Audio microphone input device sounds silence", icons.MicrophoneLarge, (*app).audioSettings},
+		{"overlay", i18n.T("Overlay style"), "Overlay style position opacity corners recording pill", icons.Monitor, (*app).overlaySettings},
+		{"shortcuts", i18n.T("Shortcuts"), "Shortcuts hotkeys keys fn", icons.Keyboard, (*app).shortcutsSettings},
+		{"appearance", i18n.T("Appearance"), "Appearance theme size sidebar", icons.Pallete2, (*app).appearanceSettings},
+		{"privacy", i18n.T("Privacy"), "Privacy history audio logs", icons.ShieldCheck, (*app).privacySettings},
+		{"integrations", i18n.T("Integrations"), "Integrations mcp trigger cli url external", icons.Widget2, (*app).integrationsSettings},
+		{"storage", i18n.T("Storage"), "Storage disk data folder reset", icons.Database, (*app).storageSettings},
+		{"feedback", i18n.T("Feedback"), "Feedback bug report support contact", icons.ChatRoundDots, (*app).feedbackSection},
 		// "About" in English: "Diagnostics and about" does not fit the
 		// column in bold; Chinese keeps 诊断与关于, which does.
-		{"about", i18n.X("settings section", "About"), "Diagnostics about version bug report"},
+		{"about", i18n.X("settings section", "About"), "Diagnostics about version bug report", icons.InfoCircle, (*app).aboutSettings},
 	}
 }
 
 // settingsDot: a section has news (Feedback: a reply not read).
 func (a *app) settingsDot(id string) bool {
 	return id == "feedback" && a.fbUnread() > 0
-}
-
-// settingsSectionIcon is a settings section's icon.
-func settingsSectionIcon(id string) icons.Icon {
-	switch id {
-	case "general":
-		return icons.Settings
-	case "permissions":
-		return permissionsIcon
-	case "audio":
-		return icons.MicrophoneLarge
-	case "overlay":
-		return icons.Monitor
-	case "shortcuts":
-		return icons.Keyboard
-	case "appearance":
-		return icons.Pallete2
-	case "privacy":
-		return icons.ShieldCheck
-	case "integrations":
-		return icons.Widget2
-	case "storage":
-		return icons.Database
-	case "feedback":
-		return icons.ChatRoundDots
-	}
-	return icons.InfoCircle
 }
 
 // updateSettings changes the settings: at once in the snapshot, and in
@@ -207,7 +182,9 @@ func (a *app) settingsChanged(old, new settings.Settings) {
 	// (shell_notices.go).
 	a.checkModels()
 	a.checkHelper()
-	a.loadSettingsForm()
+	if old.General.Language == new.General.Language {
+		a.loadSettingsForm() // applyLocale already did so when the language changed
+	}
 }
 
 // applyTheme sets the frame's theme from the appearance settings: a
@@ -264,16 +241,8 @@ var scaleLabels = []string{"90%", "100%", "110%", "125%"}
 func (a *app) loadSettingsForm() {
 	s := a.prefs
 	f := &a.settingsForm
-	f.language = languageOptions()[0]
-	for i, tag := range i18n.Supported() {
-		if tag == s.General.Language {
-			f.language = languageOptions()[i+1]
-		}
-	}
-	f.mainLanguage = mainLanguageOptions()[0]
-	if i := slices.Index(mainLanguages, s.General.MainLanguage); i >= 0 {
-		f.mainLanguage = mainLanguageOptions()[i+1]
-	}
+	f.language = languageOptions()[1+slices.Index(i18n.Supported(), s.General.Language)]
+	f.mainLanguage = mainLanguageOptions()[1+slices.Index(mainLanguages, s.General.MainLanguage)]
 	f.theme = max(0, slices.Index(settings.Themes, s.Appearance.Theme))
 	f.scale = max(0, slices.Index(settings.Scales, s.Appearance.Scale))
 	f.reduceMotion = s.Appearance.ReduceMotion
@@ -350,172 +319,4 @@ func (a *app) shownPath() string {
 		return "/settings" + ui.Untrack(a.setRouter.Path)
 	}
 	return ui.Untrack(a.router.Path)
-}
-
-// settingsDialog is Settings (⌘,): a dialog over the page, its sections
-// in a column on the left (AudioSmith 0.3: Typeless-style).
-func (a *app) settingsDialog() {
-	c := ui.Current()
-	if !a.settingsOpen {
-		return
-	}
-	t := c.Theme()
-	k := tok(t)
-	// The dialog's size follows the window's in bindings: the window is
-	// not made anew at every step of a resize (shell.go, shellLayout).
-	size := c.Size()
-	dw := func() float32 { sz := size.Get(); w, _ := settingsDialogSize(t, sz.Width, sz.Height); return w }
-	dh := func() float32 { sz := size.Get(); _, h := settingsDialogSize(t, sz.Width, sz.Height); return h }
-	openSig := bindSig(a, &a.settingsOpen)
-	ui.Watch(openSig.Get, func(v, _ bool) {
-		if !v && a.settingsOpen {
-			a.settingsOpen = false
-			a.bump()
-		}
-	})
-	ui.DialogBase(openSig, func(backdrop, panel ui.Element) {
-		backdrop.Style(style.Background(style.RGBA(0, 0, 0, 0.32)))
-		panel.Key("settings-dialog").Style(
-			style.Width(dw), style.Height(dh),
-			style.Radius(px(t, radiusSheet)),
-			style.Background(k.Bg),
-			style.Overflow(style.Clip),
-			style.Shadow(style.BoxShadow{X: 0, Y: 16, Blur: 48, Color: style.RGBA(0, 0, 0, 0.28)}),
-		).Label(i18n.T("Settings"))
-		ui.Row().Style(style.Grow(1), style.MinHeight(0), style.Align(style.Stretch)).Children(func() {
-			// As wide as the longest name: 诊断与关于, Overlay style.
-			ui.Column().Style(style.Width(px(t, settingsColumnW)), style.NoShrink(true), style.Background(k.Sidebar)).Children(func() {
-				ui.Row().Style(style.Height(px(t, 52)), style.NoShrink(true), style.Align(style.Center), style.Padding(0, px(t, sp4))).Children(func() {
-					ui.Text(i18n.T("Settings")).Style(style.FontSize(px(t, fsSection)), style.FontWeight(600), style.SingleLine(true))
-				})
-				ui.ScrollView().Key("settings-sections").TrackScroll(a.scrollOf("settings-sections")).Style(style.Grow(1)).Children(func() {
-					ui.Column().Style(style.Padding(0, px(t, sp2), px(t, sp2)), style.Gap(px(t, 2))).Children(func() {
-						cur := strings.TrimPrefix(ui.Untrack(a.setRouter.Path), "/")
-						cur, _, _ = strings.Cut(cur, "/")
-						for _, s := range settingsSections() {
-							sec := s
-							sel := cur == sec.id
-							b := ui.ButtonBase().Key("settings-"+sec.id).Style(
-								style.Padding(px(t, 6), px(t, sp2)),
-								style.Gap(px(t, sp2)),
-								style.Radius(px(t, radiusControl)),
-								style.Justify(style.Start),
-								style.Hover(style.Background(k.Hover)),
-							).Label(sec.title).Checked(sel)
-							if sel {
-								b.Style(style.Background(k.Pressed))
-							}
-							b.Children(func() {
-								col := k.Text2
-								if sel {
-									col = k.Text
-								}
-								ui.Icon(settingsSectionIcon(sec.id).Get(sel)).Style(style.Width(px(t, 16)), style.Height(px(t, 16)), style.TextColor(col))
-								txt := ui.Text(sec.title).Style(style.SingleLine(true), style.Ellipsis("…"), style.MinWidth(0), style.Grow(1))
-								if sel {
-									txt.Style(style.FontWeight(600))
-								} else {
-									txt.Style(style.TextColor(k.G[8]))
-								}
-								if a.settingsDot(sec.id) {
-									statusDot(k.Accent).Tooltip(i18n.T("New reply"))
-								}
-							})
-							b.OnClick(func() {
-								a.navigate("/settings/" + sec.id)
-							})
-						}
-					})
-				})
-			})
-			ui.Box().Style(style.Width(1), style.Background(k.Line))
-			ui.Column().Style(style.Grow(1), style.MinWidth(0)).Children(func() {
-				a.setRouter.View(func(r *ui.Route) {
-					title := ""
-					for _, s := range settingsSections() {
-						if r.Match("/" + s.id) {
-							title = s.title
-						}
-					}
-					ui.Row().Style(style.Height(px(t, 52)), style.NoShrink(true), style.Align(style.Center), style.Padding(0, px(t, sp3), 0, px(t, sp6)), style.Gap(px(t, sp2))).Children(func() {
-						ui.Text(title).Style(style.FontSize(px(t, fsSection)), style.FontWeight(600), style.SingleLine(true), style.Ellipsis("…"), style.MinWidth(0), style.Grow(1))
-						iconButton(icons.Close, i18n.T("Close")).Key("settings-close").OnClick(func() {
-							a.settingsOpen = false
-							openSig.Set(false)
-							a.bump()
-						})
-					})
-					if a.settingsScroll == nil {
-						a.settingsScroll = map[string]*ui.ScrollState{}
-					}
-					secPath := r.Path()
-					st := a.settingsScroll[secPath]
-					if st == nil {
-						st = ui.NewScrollState()
-						a.settingsScroll[secPath] = st
-					}
-					ui.ScrollView().Key("settings-scroll-"+secPath).TrackScroll(st).Style(style.Grow(1), style.MinHeight(0)).Children(func() {
-						ui.Column().Style(style.Padding(px(t, sp1), px(t, sp6), px(t, sp6)), style.Gap(px(t, sp4)), style.MaxWidth(px(t, settingsContentMaxW))).Children(func() {
-							a.settingsSection(r)
-						})
-					})
-				}).Style(style.Grow(1), style.MinHeight(0))
-			})
-		})
-	})
-}
-
-// The settings dialog's size: half the window's width plus
-// settingsBaseW, half its height plus settingsBaseH (it grows half as
-// fast as the window), settingsMaxW × settingsMaxH at most, and at least
-// a margin of 5% of the window (6% of its height), sp6 at the least,
-// around it: 680×442 in the 800×520 window, 612×387 in the smallest
-// (680×440, the margins: as before), 720×560 from 880×756 on. Its column
-// of sections is settingsColumnW wide: its longest name in bold (Overlay
-// style, 94 DIPs in the tests' font, less on the Mac; 浮窗样式 and 诊断与关于
-// are shorter), the icon, gaps and paddings (56) and a little room
-// (TestSettingsColumnFits). The content is then 475 wide in the default
-// window and 407 in the smallest (it was 495 and 387), settingsContentMaxW
-// at most.
-const (
-	settingsBaseW       = 280
-	settingsBaseH       = 182
-	settingsMaxW        = 720
-	settingsMaxH        = 560
-	settingsColumnW     = 156
-	settingsContentMaxW = 600
-)
-
-func settingsDialogSize(t *ui.Theme, w, h float32) (dw, dh float32) {
-	mx := max(px(t, sp6), w*0.05)
-	my := max(px(t, sp6), h*0.06)
-	dw = min(w-2*mx, w/2+px(t, settingsBaseW), px(t, settingsMaxW))
-	dh = min(h-2*my, h/2+px(t, settingsBaseH), px(t, settingsMaxH))
-	return dw, dh
-}
-
-// settingsSection builds the section of the settings dialog r shows.
-func (a *app) settingsSection(r *ui.Route) {
-	sections := map[string]func(){
-		"general":      a.generalSettings,
-		"permissions":  a.permissionsSettings, // permissions.go
-		"audio":        a.audioSettings,       // settings_audio.go
-		"overlay":      a.overlaySettings,     // settings_overlay.go
-		"shortcuts":    a.shortcutsSettings,   // settings_shortcuts.go
-		"appearance":   a.appearanceSettings,
-		"privacy":      a.privacySettings,      // settings_privacy.go
-		"integrations": a.integrationsSettings, // settings_integrations.go
-		"storage":      a.storageSettings,      // settings_storage.go
-		"feedback":     a.feedbackSection,      // feedback_view.go
-		"about":        a.aboutSettings,        // settings_about.go
-	}
-	for _, s := range settingsSections() {
-		if r.Match("/" + s.id) {
-			r.Title(s.title)
-			a.lastSettings = s.id
-			sections[s.id]()
-			return
-		}
-	}
-	ui.Text(i18n.T("There is no page at %s.", a.shownPath())).Style(style.TextColor(style.Palette.TextMuted))
 }

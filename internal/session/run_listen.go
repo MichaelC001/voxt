@@ -2,426 +2,215 @@ package session
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"strings"
 	"time"
 
 	"github.com/hehehai/VoxtMini/internal/asr"
-	"github.com/hehehai/VoxtMini/internal/compose"
-	"github.com/hehehai/VoxtMini/internal/helper/proto"
-	"github.com/hehehai/VoxtMini/internal/llm"
-	"github.com/hehehai/VoxtMini/internal/store"
 )
 
-// startServices resolves the speech and language models and loads the
-// dictionary on a goroutine. Idempotent. Recording sessions call it
-// only after the microphone has delivered its first audio frame, so
-// cold-loading heavy local models does not contend with Core Audio.
-func (r *run) startServices() {
-	if r.svcDone != nil {
-		return
-	}
-	cfg, kind := r.m.cfg, r.req.Kind
-	r.svcDone = make(chan svcResult, 1)
+type openResult struct {
+	st  asr.Stream
+	err error
+}
+
+func (r *run) openStream(st asr.Streamer) <-chan openResult {
+	// Only a receive by listen transfers ownership. A buffered result
+	// could strand a stream if the session ended before the receive.
+	done := make(chan openResult)
 	go func() {
-		svc, err := cfg.Resolve(r.ctx, kind, r.settings)
-		var terms []store.Term
-		if err == nil && r.settings.Dictionary.Enabled && cfg.Glossary != nil {
-			terms, _ = cfg.Glossary(r.ctx)
+		s, err := st.Open(r.ctx, asr.StreamRequest{SampleRate: asr.SampleRate, Lang: r.speechLang(), Others: r.settings.General.OtherLanguages, Hints: r.hints()})
+		select {
+		case done <- openResult{s, err}:
+		case <-r.ctx.Done():
+			if s != nil {
+				s.Close()
+			}
 		}
-		r.svcDone <- svcResult{svc, terms, err}
 	}()
-}
-
-// awaitServices waits for the services; false when the session ended
-// (cancelled, or the services failed).
-func (r *run) awaitServices() bool {
-	if r.resolved {
-		return true
-	}
-	r.startServices()
-	select {
-	case s := <-r.svcDone:
-		if s.err != nil {
-			r.fail(ProblemOf(s.err))
-			return false
-		}
-		r.useServices(s)
-		return true
-	case <-r.ctx.Done():
-		r.endCancelled(nil)
-		return false
-	}
-}
-
-// useServices keeps the resolved services.
-func (r *run) useServices(s svcResult) {
-	r.resolved, r.svc, r.terms = true, s.svc, s.terms
-	r.m.update(r, func(sn *Snapshot) { sn.ASR, sn.LLM = s.svc.ASRInfo, s.svc.LLMInfo })
-}
-
-// needs reports what the services lack for the session: a speech
-// model, or the language model Translate and Rewrite need.
-func (r *run) lacks() *Problem {
-	if r.svc.ASR == nil {
-		return ProblemOf(fmt.Errorf("%s: %w", r.req.Kind, ErrNoASR))
-	}
-	if r.svc.LLM == nil && r.req.Kind != store.KindTranscribe {
-		return &Problem{Code: ProblemNoLLM, Err: errors.New("no language model is ready")}
-	}
-	return nil
-}
-
-// readSelection reads the selected text of the app in front (Translate,
-// Rewrite) and puts it in the snapshot; "" for none, or when it could
-// not be read (the session goes on without one).
-func (r *run) readSelection() string {
-	cfg := r.m.cfg
-	ctx, cancel := context.WithTimeout(r.ctx, cfg.ReadTimeout)
-	defer cancel()
-	res, err := cfg.Select.Selection(ctx, proto.SelectionParams{AllowCopy: AllowCopy(r.req.Target.BundleID)})
-	if err != nil {
-		if r.ctx.Err() == nil {
-			r.logf("warning", "reading the selection: %v", err)
-		}
-		return ""
-	}
-	text := res.Text
-	if strings.TrimSpace(text) == "" {
-		r.logf("info", "no selection (%s, %.0f ms)", res.Via, res.MS)
-		return ""
-	}
-	r.logf("info", "selection: %s via %s in %.0f ms", r.logText(text), res.Via, res.MS)
-	r.m.update(r, func(s *Snapshot) { s.Selection, s.SelectionVia = text, res.Via })
-	return text
+	return done
 }
 
 // listen records and recognises: the recognised text, or false when the
-// session ended (cancelled, failed, too short, nothing heard).
+// session ended (cancelled, failed, too short, nothing heard). Capture,
+// resolution and stream opening can finish on either side of Stop. Keep
+// one select for all three and retire each channel as it finishes.
 func (r *run) listen() (string, bool) {
 	cfg := r.m.cfg
 	// The recording, at once: the user is speaking already.
+	r.heardCh = make(chan struct{})
 	capCtx, capCancel := context.WithCancel(r.ctx)
-	r.capCancel = capCancel
 	defer capCancel()
-	capDone := make(chan capResult, 1)
-	if ec := r.settings.Features.EndCommand; ec.On {
-		p, _ := r.vadParams()
-		r.endw = newEndWatch(EndWord(r.settings, cfg.Locale()), p, func() {
-			r.logf("info", "voice end command: stopping after %d ms of silence", EndSilence)
-			r.m.Stop(r.id)
-		})
-	}
-	go func() {
-		devices := r.settings.Audio.Devices
-		if r.req.DeviceOverride != nil {
-			resolved, matched, err := resolveDeviceOverride(capCtx, cfg.Devices, r.req.DeviceOverride, devices, cfg.devicePollInterval())
-			if err != nil {
-				r.pcm.close()
-				capDone <- capResult{err: err}
-				return
-			}
-			devices = resolved
-			if matched.ID != "" {
-				r.logf("info", "device override %q matched %s (%s)", r.req.DeviceOverride.Query, matched.Name, matched.ID)
-			} else {
-				r.logf("warning", "device override %q not found; falling back to configured devices", r.req.DeviceOverride.Query)
-			}
-		}
-		params := proto.CaptureParams{Devices: devices, SampleRate: asr.SampleRate, MaxSeconds: cfg.MaxRecording.Seconds()}
-		res, err := cfg.Audio.Record(capCtx, r.id, params, r.onAudio)
-		if fbErr := r.getFallbackErr(); fbErr != nil {
-			err = fbErr
-		}
-		r.pcm.close()
-		capDone <- capResult{res, err}
-	}()
-	svcDone := r.svcDone
-	if r.resolved {
-		svcDone = nil
-	}
-	open := func() chan openResult {
-		st, ok := r.streamer()
-		if !ok {
-			r.setOpening(false)
-			return nil
-		}
-		ch := make(chan openResult, 1)
-		go func() {
-			s, err := st.Open(r.ctx, asr.StreamRequest{SampleRate: asr.SampleRate, Lang: r.speechLang(), Others: r.settings.General.OtherLanguages, Hints: r.hints()})
-			ch <- openResult{s, err}
-		}()
-		return ch
-	}
-
+	capDone := r.startCapture(capCtx, capCancel)
+	micNote, micLimit := r.micTimers()
+	heard, stop := r.heardCh, r.stop
 	var (
-		openDone   chan openResult
-		stream     asr.Stream
-		finals     chan streamEnd
-		early      *streamEnd
-		stopCh     = r.stop
-		stopTimer  <-chan time.Time
-		captured   capResult
-		recordDone bool
+		stopTimer, modelNote <-chan time.Time
+		svcDone              <-chan svcResult
+		openDone             <-chan openResult
+		stream               asr.Stream
+		finals               <-chan streamEnd
+		final                streamEnd
+		asrStart             time.Time
 	)
-	// Until the speech model's stream is open, the session waits for it
-	// (Snapshot.Waiting, after Config.WaitNote).
-	r.opening.Store(true)
-	micWaitNote := r.waitTimer(r.m.Current().StartedAt)
-	if micWaitNote == nil {
-		r.noteWait()
+	// Wait for the microphone's first audio before warming local speech,
+	// VAD and language models. Loading several GB of MLX models alongside
+	// AVAudioEngine initialization can stall Core Audio for seconds and
+	// drop the user's opening words.
+	startModels := func() {
+		heard, micLimit, micNote = nil, nil, nil
+		svcDone = r.startServices(ModelNeeds{Kind: r.req.Kind, Speech: true})
+		modelNote = time.After(cfg.WaitNote)
 	}
-	var modelWaitNote <-chan time.Time
-	if r.req.MicPrompt {
-		r.logf("info", "macOS asks for the microphone: the recording starts once the user answers")
+	modelReady := func() {
+		modelNote = nil
+		r.setWait(WaitNone)
 	}
-	// The microphone gets MicStartLimit for its first audio. Resolving
-	// the services (which warms the local speech, VAD and language
-	// models) waits until the microphone gave its first audio frame: on
-	// a cold start, loading several GB of MLX models concurrently with
-	// AVAudioEngine initialization stalls Core Audio for seconds and
-	// drops the user's opening words.
-	micLimit, heardCh, warmed := r.micTimer(), r.heardCh, false
-	warm := func() {
-		if !warmed && r.resolved && r.micOn.Load() {
-			warmed = true
-			r.warmLLM()
+	ctx := r.ctx
+	interrupted := func(st asr.Stream) (string, bool) {
+		if ctx.Err() == context.DeadlineExceeded {
+			r.recognitionFailed = true
+			r.endFailed(r.asrProblem(r.ctxErr(ctx)), st)
+		} else {
+			r.endCancelled(st)
 		}
+		return "", false
 	}
-	if r.resolved {
-		if p := r.lacks(); p != nil {
-			r.fail(p)
-			return "", false
-		}
-		openDone = open()
-	}
-	for !recordDone {
+	for {
 		select {
-		case <-r.ctx.Done():
-			r.endCancelled(stream)
-			return "", false
-		case <-heardCh:
-			heardCh, micLimit, micWaitNote = nil, nil, nil
-			if !r.resolved {
-				r.startServices()
-				svcDone = r.svcDone
-			}
-			if r.opening.Load() && !r.modelWaitDue.Load() {
-				modelWaitNote = time.After(r.m.cfg.WaitNote)
-			}
-			warm()
+		case <-ctx.Done():
+			return interrupted(stream)
+		case <-heard:
+			startModels()
 		case <-micLimit:
 			micLimit = nil
 			if !r.micOn.Load() {
 				capCancel()
-				r.endFailed(r.micProblem(false), stream)
+				r.endFailed(r.micProblem(false), nil)
 				return "", false
 			}
+		case <-micNote:
+			micNote = nil
+			r.setWait(WaitMic)
+		case <-modelNote:
+			modelNote = nil
+			r.setWait(WaitModel)
 		case s := <-svcDone:
 			svcDone = nil
-			if s.err != nil {
-				r.fail(ProblemOf(s.err))
+			if !r.useServices(s) {
 				return "", false
 			}
-			r.useServices(s)
-			warm()
+			if capDone != nil {
+				r.warmLLM()
+			}
 			if p := r.lacks(); p != nil {
 				r.fail(p)
 				return "", false
 			}
-			openDone = open()
+			if st, ok := r.streamer(); ok {
+				openDone = r.openStream(st)
+			} else {
+				modelReady()
+			}
 		case o := <-openDone:
 			openDone = nil
+			if ctx.Err() != nil { // Open raced cancellation or the ASR deadline
+				return interrupted(o.st)
+			}
 			if o.err != nil {
-				r.fail(r.asrProblem(o.err))
-				return "", false
-			}
-			r.setOpening(false)
-			stream = o.st
-			finals = r.feed(stream)
-		case <-micWaitNote:
-			micWaitNote = nil
-			r.micWaitDue.Store(true)
-			r.noteWait()
-		case <-modelWaitNote:
-			modelWaitNote = nil
-			r.modelWaitDue.Store(true)
-			r.noteWait()
-		case e := <-finals:
-			finals = nil
-			if e.err != nil {
-				r.endFailed(r.asrProblem(e.err), stream)
-				return "", false
-			}
-			early = &e // a final before the end: kept for the end
-		case <-stopCh:
-			stopCh, micLimit = nil, nil
-			at := r.now()
-			if r.micOn.Load() {
-				r.m.update(r, func(s *Snapshot) { s.State, s.StoppedAt = Recognizing, at })
-			} else {
-				// Nothing recorded yet: it stays recording until the capture
-				// answers, then fails (or goes on with audio that came late),
-				// so the stop sound does not precede the failure's.
-				r.m.update(r, func(s *Snapshot) { s.StoppedAt = at })
-			}
-			go func() {
-				ctx, cancel := context.WithTimeout(r.ctx, cfg.StopGrace)
-				defer cancel()
-				if err := cfg.Audio.Stop(ctx, r.id); err != nil {
-					r.logf("warning", "capture.stop: %v", err)
+				if o.st != nil {
+					o.st.Close()
 				}
-			}()
-			stopTimer = time.After(cfg.StopGrace)
+				if capDone == nil {
+					r.recognitionFailed = true
+					r.endFailed(r.asrProblem(o.err), nil)
+				} else {
+					r.fail(r.asrProblem(o.err))
+				}
+				return "", false
+			}
+			modelReady()
+			stream, finals = o.st, r.feed(o.st)
+		case final = <-finals:
+			finals = nil // keep an early final until capture finishes
+			if final.err != nil {
+				r.endFailed(r.asrProblem(final.err), stream)
+				return "", false
+			}
+		case <-stop:
+			stop, micLimit = nil, nil
+			stopTimer = r.stopCapture()
 		case <-stopTimer:
 			r.logf("warning", "the recording did not end %v after Stop: discarding the capture job", cfg.StopGrace)
 			capCancel()
 		case c := <-capDone:
-			recordDone, captured = true, c
-		}
-	}
-	if r.cancelled.Load() {
-		r.endCancelled(stream)
-		return "", false
-	}
-	stopped := stopCh == nil
-	if captured.err != nil && !(stopped && errors.Is(captured.err, context.Canceled)) && !isCancelled(captured.err, stopped) {
-		r.endFailed(ProblemOf(captured.err), stream)
-		return "", false
-	}
-	pcm := r.pcm.bytes()
-	if len(pcm) == 0 && !r.micOn.Load() {
-		p := r.micProblem(stopped)
-		r.logf("info", "recorded nothing (capture: %q, %d frames, %d restarts)", captured.res.Reason, captured.res.Frames, captured.res.Restarts)
-		r.endFailed(p, stream)
-		return "", false
-	}
-	audioLen := asr.Duration(pcm, asr.SampleRate)
-	r.m.update(r, func(s *Snapshot) {
-		s.State = Recognizing
-		if s.StoppedAt.IsZero() {
-			s.StoppedAt = r.now()
-		}
-		s.Timings.Audio = audioLen
-	})
-	first := time.Duration(captured.res.FirstFrameMS * float64(time.Millisecond))
-	r.logf("info", "recorded %v (%s, %d frames, %d restarts, first audio after %v from %s)", audioLen.Round(time.Millisecond), captured.res.Reason,
-		captured.res.Frames, captured.res.Restarts, first.Round(time.Millisecond), r.m.Current().Device)
-	if first > slowMic {
-		r.logf("warning", "the microphone gave its first audio %v after the start: what was said before is not in the recording", first.Round(time.Millisecond))
-	}
-	if audioLen < cfg.MinRecording {
-		if stream != nil {
-			stream.Close()
-		}
-		r.m.end(r, Cancelled, func(s *Snapshot) { s.Problem = &Problem{Code: ProblemTooShort} }, nil)
-		return "", false
-	}
-	asrStart := r.now()
-
-	// The services, if they are still on their way.
-	if !r.resolved {
-		r.startServices()
-		if modelWaitNote == nil && !r.modelWaitDue.Load() {
-			modelWaitNote = time.After(r.m.cfg.WaitNote)
-		}
-		for !r.resolved {
-			select {
-			case s := <-r.svcDone:
-				if s.err != nil {
-					r.fail(ProblemOf(s.err))
-					return "", false
-				}
-				r.useServices(s)
-			case <-modelWaitNote:
-				modelWaitNote = nil
-				r.modelWaitDue.Store(true)
-				r.noteWait()
-			case <-r.ctx.Done():
-				r.endCancelled(nil)
+			if !r.recorded(c, stop == nil, stream) {
 				return "", false
 			}
+			asrStart = r.now()
+			capDone, stop, stopTimer = nil, nil, nil
+			if heard != nil { // a short recording finished before we selected heard
+				startModels()
+			}
 		}
-		if p := r.lacks(); p != nil {
-			r.fail(p)
-			return "", false
+		if capDone == nil && svcDone == nil {
+			// The deadline covers a pending stream open and recognition,
+			// not service resolution (included in the reported ASR time).
+			if ctx == r.ctx {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithTimeout(r.ctx, cfg.asrLimit(r.audioLen))
+				defer cancel()
+			}
+			if openDone == nil {
+				return r.recognize(ctx, asrStart, stream, finals, final)
+			}
 		}
-		openDone = open()
 	}
+}
 
-	// Recognition.
-	r.asrLimit = cfg.asrLimit(audioLen)
-	actx, acancel := context.WithTimeout(r.ctx, r.asrLimit)
-	defer acancel()
-	var res asr.Result
-	var err error
-	salvaged := ""
-	if _, ok := r.streamer(); ok {
-		for openDone != nil {
+func (r *run) recognize(ctx context.Context, asrStart time.Time, stream asr.Stream, finals <-chan streamEnd, final streamEnd) (string, bool) {
+	var salvaged string
+	if stream != nil {
+		if finals != nil {
 			select {
-			case o := <-openDone:
-				openDone = nil
-				if o.err != nil {
-					r.recognitionFailed = true
-					r.endFailed(r.asrProblem(o.err), nil)
-					return "", false
-				}
-				r.setOpening(false)
-				stream = o.st
-				finals = r.feed(stream)
-			case <-modelWaitNote:
-				modelWaitNote = nil
-				r.modelWaitDue.Store(true)
-				r.noteWait()
-			case <-actx.Done():
-				r.recognitionFailed = true
-				r.endFailed(r.timeoutProblem(actx), nil)
-				return "", false
+			case final = <-finals:
+			case <-ctx.Done():
+				final.err = r.ctxErr(ctx)
 			}
 		}
-		silent := false
-		switch {
-		case early != nil:
-			res, silent = early.res, early.silent
-		default:
-			select {
-			case e := <-finals:
-				res, err, silent = e.res, e.err, e.silent
-			case <-actx.Done():
-				err = r.ctxErr(actx)
-			}
-		}
-		if err != nil {
+		if final.err != nil {
 			salvaged = r.salvage(stream)
 		}
 		stream.Close()
-		if silent {
-			// The gate held the whole recording: no speech, nothing sent.
-			r.logf("info", "no speech in %v: nothing sent to %s", audioLen.Round(time.Millisecond), r.svc.ASRInfo.ID)
-			r.recognitionFailed = true
-			r.m.update(r, func(s *Snapshot) { s.Timings.Sent = 0 })
-			r.finish(Done, &Problem{Code: ProblemNoSpeech}, "", finishOpts{})
-			return "", false
-		}
 	} else if ft, ok := r.svc.ASR.(asr.FileTranscriber); ok {
-		upload, speech := r.prepare(pcm)
-		if !speech {
-			r.logf("info", "no speech in %v: not sent to %s", audioLen.Round(time.Millisecond), r.svc.ASRInfo.ID)
-			r.recognitionFailed = true
-			r.m.update(r, func(s *Snapshot) { s.Timings.Sent = 0 })
-			r.finish(Done, &Problem{Code: ProblemNoSpeech}, "", finishOpts{})
+		pcm, err := r.pcm.read()
+		if r.cancelled.Load() {
+			r.endCancelled(nil)
 			return "", false
 		}
-		sent := asr.Duration(upload, asr.SampleRate)
-		r.m.update(r, func(s *Snapshot) { s.Timings.Sent = sent })
-		res, err = ft.Transcribe(actx, asr.FileRequest{Audio: upload, Format: "pcm", SampleRate: asr.SampleRate, Lang: r.speechLang(), Others: r.settings.General.OtherLanguages, Hints: r.hints()})
-		if err != nil && actx.Err() != nil {
-			err = r.ctxErr(actx)
+		if err != nil {
+			r.recognitionFailed = true
+			r.endFailed(&Problem{Code: ProblemInternal, Err: err}, nil)
+			return "", false
+		}
+		upload, speech := r.prepare(pcm)
+		if speech {
+			sent := asr.Duration(upload, asr.SampleRate)
+			r.m.update(r, func(s *Snapshot) { s.Timings.Sent = sent })
+			final.res, final.err = r.transcribeFile(ctx, ft, upload)
+		} else {
+			final.silent = true
 		}
 	} else {
-		err = &asr.Error{Kind: asr.KindConfig, Detail: "the speech model neither takes a whole recording nor streams"}
+		final.err = &asr.Error{Kind: asr.KindConfig, Detail: "the speech model neither takes a whole recording nor streams"}
 	}
+	if final.silent {
+		r.logf("info", "no speech in %v: nothing sent to %s", r.audioLen.Round(time.Millisecond), r.svc.ASRInfo.ID)
+		r.recognitionFailed = true
+		r.m.update(r, func(s *Snapshot) { s.Timings.Sent = 0 })
+		r.finish(&Problem{Code: ProblemNoSpeech}, "", finishOpts{})
+		return "", false
+	}
+	res, err := final.res, final.err
 	if r.cancelled.Load() {
 		r.endCancelled(nil)
 		return "", false
@@ -430,7 +219,7 @@ func (r *run) listen() (string, bool) {
 	if err != nil {
 		r.recognitionFailed = true
 		// The error itself follows in endFailed's line (or the notice's).
-		r.logf("warning", "speech model %s (%s) failed after %v (limit %v)", r.svc.ASRInfo.ID, r.svc.ASRInfo.Model, asrTime.Round(time.Millisecond), r.asrLimit.Round(time.Second))
+		r.logf("warning", "speech model %s (%s) failed after %v (limit %v)", r.svc.ASRInfo.ID, r.svc.ASRInfo.Model, asrTime.Round(time.Millisecond), r.m.cfg.asrLimit(r.audioLen).Round(time.Second))
 		if salvaged == "" {
 			r.endFailed(r.asrProblem(err), nil, func(s *Snapshot) { s.Timings.ASR = asrTime })
 			return "", false
@@ -445,7 +234,7 @@ func (r *run) listen() (string, bool) {
 	r.m.update(r, func(s *Snapshot) { s.Raw, s.Partial, s.Timings.ASR = raw, raw, asrTime })
 	if raw == "" {
 		r.recognitionFailed = true
-		r.finish(Done, &Problem{Code: ProblemNoSpeech}, "", finishOpts{})
+		r.finish(&Problem{Code: ProblemNoSpeech}, "", finishOpts{})
 		return "", false
 	}
 	return raw, true
@@ -462,74 +251,11 @@ func (r *run) salvage(st asr.Stream) string {
 	return strings.TrimSpace(r.m.Current().Partial)
 }
 
-// isCancelled reports whether a capture error is the end of a job that
-// Stop discarded (cancelled after Config.StopGrace).
-func isCancelled(err error, stopped bool) bool {
-	var pe *proto.Error
-	return stopped && errors.As(err, &pe) && pe.Code == proto.CodeCancelled
-}
-
-// warmLLM sends the language model the shared part of the prompt this
-// session will send (the system prompt and the example turn) while the
-// user speaks, when the model keeps a prompt cache (llm.Prefiller): the
-// chat after the recording then evaluates little more than the
-// transcript. Transcribe's clean-up and Translate of speech only:
-// Rewrite's prompt depends on the selection, read meanwhile.
-func (r *run) warmLLM() {
-	p, ok := r.svc.LLM.(llm.Prefiller)
-	if !ok {
-		return
+// transcribeFile sends a whole recording, including on Retry.
+func (r *run) transcribeFile(ctx context.Context, ft asr.FileTranscriber, upload []byte) (asr.Result, error) {
+	res, err := ft.Transcribe(ctx, asr.FileRequest{Audio: upload, Format: "pcm", SampleRate: asr.SampleRate, Lang: r.speechLang(), Others: r.settings.General.OtherLanguages, Hints: r.hints()})
+	if err != nil && ctx.Err() != nil {
+		err = r.ctxErr(ctx)
 	}
-	var in compose.Input
-	var skill llm.Skill
-	switch r.req.Kind {
-	case store.KindTranscribe:
-		if !r.settings.Features.Transcribe.Enhance {
-			return
-		}
-		in, skill = r.transcribeInput(""), llm.SkillTranscribeEnhance
-	case store.KindTranslate:
-		in, skill = r.writeInput("", ""), llm.SkillTranslateText
-	default:
-		return
-	}
-	out, err := compose.Build(in)
-	if err != nil {
-		return
-	}
-	req := llm.Request{Skill: skill, Messages: llmMessages(out)}
-	go func() {
-		start := r.now()
-		if err := p.Prefill(r.ctx, req); err != nil && r.ctx.Err() == nil {
-			r.logf("info", "warming the language model up: %v", err)
-			return
-		}
-		r.logf("debug", "warmed the language model up in %v", r.now().Sub(start).Round(time.Millisecond))
-	}()
-}
-
-// transcribeInput is Transcribe's request to compose for raw.
-func (r *run) transcribeInput(raw string) compose.Input {
-	f := r.settings.Features.Transcribe
-	return compose.Input{
-		Task: compose.Transcribe, Cleanup: f.Cleanup, Structure: f.Structure, TaskPrompt: f.Prompt,
-		MainLanguage: MainLanguage(r.settings, r.m.cfg.Locale()), OtherLanguages: r.settings.General.OtherLanguages, Text: raw,
-		Glossary: r.glossary(),
-		Scene:    r.composeScene(),
-	}
-}
-
-// glossary is the dictionary's enabled terms for the prompt, when the
-// settings send them.
-func (r *run) glossary() []compose.Term {
-	if !r.settings.Dictionary.Enabled || !r.settings.Dictionary.Glossary {
-		return nil
-	}
-	var out []compose.Term
-	for _, t := range r.sceneTerms() {
-		if t.Enabled {
-			out = append(out, compose.Term{Term: t.Term, Aliases: t.Aliases})
-		}
-	}
-	return out
+	return res, err
 }

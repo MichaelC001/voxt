@@ -1,7 +1,7 @@
 package remote
 
 import (
-	"maps"
+	"errors"
 	"strings"
 	"sync"
 )
@@ -31,9 +31,8 @@ func NewKeys(ring Keyring) *Keys {
 
 // Has says whether account holds a key, as last read. Memory only.
 func (k *Keys) Has(account string) bool {
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	return k.masks[account] != ""
+	m, _ := k.Mask(account)
+	return m != ""
 }
 
 // Mask is account's key's mask ("" none) and whether it was read.
@@ -43,13 +42,6 @@ func (k *Keys) Mask(account string) (string, bool) {
 	defer k.mu.Unlock()
 	m, ok := k.masks[account]
 	return m, ok
-}
-
-// Masks is a copy of every mask read. Memory only.
-func (k *Keys) Masks() map[string]string {
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	return maps.Clone(k.masks)
 }
 
 // Load reads accounts' keys and keeps their masks; the first error is
@@ -109,8 +101,4 @@ func Mask(s string) string {
 	return s[:3] + "…" + s[len(s)-4:]
 }
 
-type keyringError string
-
-func (e keyringError) Error() string { return string(e) }
-
-const errNoKeyring = keyringError("remote: no keyring")
+var errNoKeyring = errors.New("remote: no keyring")

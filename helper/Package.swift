@@ -25,9 +25,13 @@ let package = Package(
     products: [
         .executable(name: "voxtmini-helper", targets: ["VoxtMiniHelper"]),
     ],
+    dependencies: [
+        .package(path: "../swift-wire"),
+    ],
     targets: [
         .target(
             name: "VoxtMiniHelperKit",
+            dependencies: [.product(name: "VoxtMiniWire", package: "swift-wire")],
             path: "Sources/VoxtMiniHelperKit"
         ),
         .executableTarget(

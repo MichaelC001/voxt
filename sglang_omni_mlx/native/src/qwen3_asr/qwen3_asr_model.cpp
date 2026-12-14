@@ -3,8 +3,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <map>
-#include <set>
 #include <stdexcept>
 #include <vector>
 
@@ -15,6 +13,15 @@ namespace mx = mlx::core;
 namespace {
 
 constexpr float kLayerNormEps = 1e-5f;
+
+// Bound retained activations even with a custom --max-segment-seconds.
+constexpr size_t kMaxWindowInputBytes = 2 * 1024 * 1024;
+
+bool SameBatch(const mx::array &a, const mx::array &b) {
+  return a.shape() == b.shape() && a.dtype() == b.dtype() &&
+         mx::array_equal(mx::view(a, mx::uint8), mx::view(b, mx::uint8))
+             .item<bool>();
+}
 
 mx::array SinusoidalPositions(int length, int channels) {
   const double timescale_step = std::log(10000.0) / (channels / 2 - 1);
@@ -85,8 +92,8 @@ mx::array Qwen3ASR::AudioEncoderLayer(const mx::array &x, int layer) const {
                   prefix + ".fc2"));
 }
 
-mx::array Qwen3ASR::EncodeAudio(const mx::array &mel,
-                                AudioLayout layout) const {
+mx::array Qwen3ASR::EncodeAudio(const mx::array &mel, AudioLayout layout,
+                                AudioWindowCache *windows) const {
   const int chunk_frame_count = audio_.n_window * 2;
   const int frame_count = mel.shape(-1);
   const int mel_bins = mel.shape(0);
@@ -121,85 +128,59 @@ mx::array Qwen3ASR::EncodeAudio(const mx::array &mel,
   x = mx::add(
       x, mx::expand_dims(SinusoidalPositions(conv_frames, audio_.d_model), 0));
 
-  std::vector<int> credited_lengths;
-  for (const int length : chunk_lengths) {
-    credited_lengths.push_back(layout == AudioLayout::kReference
-                                   ? ConvOutputFrames(length)
-                                   : SwiftTokenCount(length));
-  }
-  // Note (Jiaxin Deng): the Swift port credits each chunk by its own length
-  // formula and keeps that many rows of the padded conv output.
-  std::vector<mx::array> kept_rows;
-  for (int i = 0; i < chunk_count; ++i) {
-    const int kept = std::min(credited_lengths[i], conv_frames);
-    kept_rows.push_back(
-        mx::reshape(mx::slice(x, {i, 0, 0}, {i + 1, kept, x.shape(2)}),
-                    {kept, x.shape(2)}));
-  }
-  mx::array hidden_states = mx::concatenate(kept_rows, 0);
-
-  // Note (Jiaxin Deng): attention stays within windows of chunks, equal-length
-  // windows batched together, as in the Swift encoder.
+  // Both layouts credit at least the convolution rows of a full chunk.
+  // Only the last chunk can leave padding to trim. Swift may credit MORE
+  // rows than exist, so cap the retained rows, not the attention stride.
+  const auto credit = layout == AudioLayout::kReference ? ConvOutputFrames
+                                                        : SwiftTokenCount;
+  const int width = x.shape(2);
+  const int token_count = (chunk_count - 1) * conv_frames +
+                          std::min(conv_frames, credit(chunk_lengths.back()));
+  const mx::array rows = mx::reshape(x, {chunk_count * conv_frames, width});
   const int chunks_per_window =
       std::max(1, audio_.n_window_infer / chunk_frame_count);
-  std::vector<int> window_lengths;
-  for (int start = 0; start < chunk_count; start += chunks_per_window) {
-    int total = 0;
-    for (int i = start; i < std::min(start + chunks_per_window, chunk_count);
-         ++i) {
-      total += credited_lengths[i];
+  const int window_length = chunks_per_window * credit(chunk_frame_count);
+
+  // Equal-length windows form one contiguous batch, then at most one
+  // shorter window. Keep the batch shapes: re-batching can change rounding.
+  const auto encode = [&](int start, int count, int length) {
+    const int size = count * length;
+    mx::array input = mx::reshape(
+        mx::slice(rows, {start, 0}, {start + size, width}),
+        {count, length, width});
+    const bool cacheable =
+        windows && length == chunks_per_window * conv_frames &&
+        frame_count >= chunks_per_window * chunk_frame_count &&
+        input.nbytes() <= kMaxWindowInputBytes;
+    // A slice can keep the entire convolution buffer alive. Materialize
+    // just this batch when retaining its backing store would exceed the cap.
+    if (cacheable && rows.nbytes() > kMaxWindowInputBytes) {
+      input = mx::take(input, mx::arange(count, mx::int32), 0);
     }
-    window_lengths.push_back(total);
-  }
-  const int token_count = hidden_states.shape(0);
-  std::vector<std::pair<int, int>> window_bounds;
-  int window_start = 0;
-  for (const int window_length : window_lengths) {
-    const int window_end = std::min(window_start + window_length, token_count);
-    if (window_end > window_start) {
-      window_bounds.emplace_back(window_start, window_end);
+    mx::array batch = input;
+    if (cacheable && windows->has_value() &&
+        SameBatch(input, (*windows)->input)) {
+      batch = (*windows)->output;
     } else {
-    }
-    window_start = window_end;
-  }
-  if (window_start < token_count) {
-    window_bounds.emplace_back(window_start, token_count);
-  } else {
-  }
-  const int width = hidden_states.shape(1);
-  std::set<int> lengths;
-  for (const auto &[start, end] : window_bounds)
-    lengths.insert(end - start);
-  std::map<size_t, mx::array> encoded_windows;
-  for (const int length : lengths) {
-    std::vector<size_t> same_length;
-    std::vector<mx::array> rows;
-    for (size_t index = 0; index < window_bounds.size(); ++index) {
-      const auto &[start, end] = window_bounds[index];
-      if (end - start == length) {
-        same_length.push_back(index);
-        rows.push_back(mx::slice(hidden_states, {start, 0}, {end, width}));
-      } else {
+      for (int layer = 0; layer < audio_.encoder_layers; ++layer) {
+        batch = AudioEncoderLayer(batch, layer);
+      }
+      if (cacheable) {
+        *windows = EncodedWindows{input, batch};
       }
     }
-    mx::array batch = mx::stack(rows);
-    for (int layer = 0; layer < audio_.encoder_layers; ++layer) {
-      batch = AudioEncoderLayer(batch, layer);
-    }
-    for (size_t row = 0; row < same_length.size(); ++row) {
-      encoded_windows.insert_or_assign(
-          same_length[row],
-          mx::reshape(mx::slice(batch, {static_cast<int>(row), 0, 0},
-                                {static_cast<int>(row) + 1, length, width}),
-                      {length, width}));
-    }
+    return mx::reshape(batch, {size, width});
+  };
+  const int full = token_count / window_length;
+  const int tail = token_count % window_length;
+  mx::array hidden_states = full ? encode(0, full, window_length)
+                                 : encode(0, 1, tail);
+  if (full && tail) {
+    hidden_states = mx::concatenate(
+        {hidden_states, encode(full * window_length, 1, tail)}, 0);
   }
-  std::vector<mx::array> ordered;
-  for (size_t index = 0; index < window_bounds.size(); ++index) {
-    ordered.push_back(encoded_windows.at(index));
-  }
-  hidden_states = checkpoint_.LayerNorm(mx::concatenate(ordered, 0),
-                                        "audio_tower.ln_post", kLayerNormEps);
+  hidden_states = checkpoint_.LayerNorm(hidden_states, "audio_tower.ln_post",
+                                        kLayerNormEps);
   return checkpoint_.Linear(
       Gelu(checkpoint_.Linear(hidden_states, "audio_tower.proj1")),
       "audio_tower.proj2");

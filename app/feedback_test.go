@@ -59,7 +59,7 @@ func newFeedbackTest(t *testing.T) *fbTest {
 	t.Helper()
 	site := feedbacktest.New()
 	t.Cleanup(site.Close)
-	a, fs, _ := newTestApp(t)
+	a, fs, tt := newTestApp(t)
 	logDir := t.TempDir()
 	os.WriteFile(filepath.Join(logDir, "voxtmini.log"), []byte(strings.Join([]string{
 		`2026-11-16 10:00:00.000 INFO app: VoxtMini 0.1.0-beta.6 started`,
@@ -81,7 +81,12 @@ func newFeedbackTest(t *testing.T) *fbTest {
 		s.Network.Proxy = "http://river:proxysecret@127.0.0.1:7897"
 	})
 	connectTestFeedback(t, a, site, logDir)
-	return &fbTest{a: a, fs: fs, site: site, tt: ui.NewTester(a.view, 1100, 1400), wt: ui.NewTester(a.fbWin.View, fbui.WindowWidth, fbui.WindowHeight)}
+	// Resize the mounted shell: a second mount would share window-owned
+	// animations, handles and scroll state across two different UI engines.
+	tt.Resize(1100, 1400)
+	wt := ui.NewTester(a.fbWin.View, fbui.WindowWidth, fbui.WindowHeight)
+	t.Cleanup(wt.Close)
+	return &fbTest{a: a, fs: fs, site: site, tt: tt, wt: wt}
 }
 
 func TestFeedbackSettingsPanelOpensWindow(t *testing.T) {

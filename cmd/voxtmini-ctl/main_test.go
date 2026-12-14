@@ -47,6 +47,7 @@ func TestCLITriggerDevicesStatus(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer ln.Close()
+	triggers := make(chan ctlbridge.ControlRequest, 2)
 	go func() {
 		for {
 			c, err := ln.Accept()
@@ -74,6 +75,7 @@ func TestCLITriggerDevicesStatus(t *testing.T) {
 						PID: 42, App: "Notes", BundleID: "com.apple.Notes", Role: "AXTextArea", Editable: true,
 					}}
 				case "trigger":
+					triggers <- req
 					resp = ctlbridge.ControlResponse{
 						OK: true, SessionID: "s1", Feature: req.Feature, State: "recording",
 						Focus: &ctlbridge.FocusInfo{PID: 42, App: "Notes", Editable: true},
@@ -114,5 +116,16 @@ func TestCLITriggerDevicesStatus(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), `"recording"`) || !strings.Contains(out.String(), `"editable":true`) {
 		t.Fatalf("trigger json: %s", out.String())
+	}
+
+	if req := <-triggers; req.Action != "start" || req.Feature != "transcribe" || req.Device != "usb-1" || !req.WaitDeviceSet || req.WaitDeviceMS != 500 || req.Source != "voxtmini-ctl" {
+		t.Fatalf("trigger request = %+v", req)
+	}
+	out.Reset()
+	if code := run([]string{"trigger", "stop", "--wait", "--action", "start", "--wait-device", "0"}, home, "", nil, &out, &errOut); code != 0 || out.String() != "recording (s1)\n" {
+		t.Fatalf("stop: exit=%d output=%q", code, out.String())
+	}
+	if req := <-triggers; req.Action != "stop" || req.Feature != "" || !req.Wait || !req.WaitDeviceSet || req.WaitDeviceMS != 0 {
+		t.Fatalf("stop request = %+v", req)
 	}
 }

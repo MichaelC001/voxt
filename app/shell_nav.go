@@ -82,19 +82,20 @@ func (a *app) saveClosedSections() {
 
 // sidebarFrame lays out the sidebar and the page: the rail, or the full
 // sidebar beside a divider that resizes it.
-func (a *app) sidebarFrame(page func()) {
+func (a *app) sidebarFrame(layout shellLayout, page func()) {
 	c := ui.Current()
 	t := curTheme(c)
 	k := tok(t)
 	headerInset = 0
-	w := c.Size().Peek().Width
-	a.narrowWindow = w < px(t, autoRailWidth)
+	a.narrowWindow = layout.narrow
 	if a.railMode() {
 		// The window controls (the traffic lights) reach past the rail:
 		// page titles move over to keep clear of them.
-		headerInset = max(0, c.TitleBar().Peek().Left-px(t, railWidth)-px(t, sp6)+px(t, sp3))
+		headerInset = max(0, layout.titleLeft-px(t, railWidth)-px(t, sp6)+px(t, sp3))
 		ui.Row().Style(style.Grow(1), style.MinHeight(0), style.Align(style.Stretch)).Children(func() {
-			ui.Column().Style(style.Width(px(t, railWidth)), style.NoShrink(true), style.Background(k.Sidebar)).Children(func() { a.onRev(a.navRail) })
+			ui.Column().Style(style.Width(px(t, railWidth)), style.NoShrink(true), style.Background(k.Sidebar)).Children(func() {
+				a.onRev(func() { a.navRail(layout.titleLeft) })
+			})
 			ui.Box().Style(style.Width(1), style.Background(k.Line))
 			ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Background(k.Bg)).Children(page)
 		})
@@ -137,11 +138,11 @@ func (a *app) sidebarFrame(page func()) {
 
 // navRail is the sidebar as a column of icons; their titles show as
 // tooltips, a badge as a dot.
-func (a *app) navRail() {
+func (a *app) navRail(titleLeft float32) {
 	c := ui.Current()
 	t := curTheme(c)
 	k := tok(t)
-	if bar := c.TitleBar().Peek(); bar.Left > 0 {
+	if titleLeft > 0 {
 		// The traffic lights sit at the top of the rail: the button goes
 		// under them, in a row of its own.
 		ui.Box().Style(style.Height(titleBarHeight), style.NoShrink(true)).DragWindow()

@@ -144,7 +144,10 @@ final class FixtureTests: XCTestCase {
         XCTAssertEqual(try Incoming.decode(Data(#"{"method":"log","params":{}}"#.utf8)).kind, .notification)
         XCTAssertEqual(try Incoming.decode(Data(#"{"id":"c1","result":{}}"#.utf8)).kind, .response)
         XCTAssertEqual(try Incoming.decode(Data(#"{"id":"c1"}"#.utf8)).kind, .invalid)
-        XCTAssertThrowsError(try Incoming.decode(Data("[1]".utf8)))
+        XCTAssertThrowsError(try Incoming.decode(Data("[1]".utf8))) {
+            XCTAssertEqual(($0 as? RPCError)?.code, "bad_request")
+            XCTAssertEqual(($0 as? RPCError)?.message, "A message must be a JSON object")
+        }
         // Missing optional members take their defaults; unknown ones are ignored.
         let p = try Incoming.decode(Data(#"{"id":"j","method":"textio.paste","params":{"text":"hi","future":1}}"#.utf8))
             .decodeParams(PasteParams.self)

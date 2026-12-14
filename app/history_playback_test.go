@@ -46,9 +46,13 @@ func TestHistoryPlayback(t *testing.T) {
 	if !r.playing || !a.hist.play.playing(histInserted) {
 		t.Fatal("not playing")
 	}
+	rev := a.rev.Peek()
 	r.pos = 3 * time.Second
-	a.bump()
+	tt.Advance(250 * time.Millisecond)
 	frames(tt)
+	if rev != a.rev.Peek() {
+		t.Error("playback rebuilt the page")
+	}
 	if !has(tt, "0:03 / 0:07") || !has(tt, "Pause") {
 		t.Errorf("while playing: %q", tt.Texts())
 	}
@@ -61,6 +65,12 @@ func TestHistoryPlayback(t *testing.T) {
 		t.Errorf("resume opened %v, playing %v", opened, r.playing)
 	}
 
+	r.playing = false // EOF
+	tt.Advance(250 * time.Millisecond)
+	if !has(tt, "Play") || rev != a.rev.Peek() {
+		t.Error("EOF did not restore Play without a page rebuild")
+	}
+	click(t, tt, "Play")
 	// Another entry stops it; so does leaving the page.
 	click(t, tt, "明天上午十点的站会改到线上，链接我稍后发到群里。")
 	frames(tt)
@@ -93,5 +103,45 @@ func TestClockTime(t *testing.T) {
 		if got := clockTime(d); got != want {
 			t.Errorf("clockTime(%v) = %q, want %q", d, got, want)
 		}
+	}
+}
+
+func TestHistoryPlaybackReopen(t *testing.T) {
+	a, _, tt := newTestApp(t)
+	seedHistory(t, a)
+	var players []*fakeRec
+	a.hist.play.open = func(string) (recPlayer, error) {
+		p := &fakeRec{}
+		players = append(players, p)
+		return p, nil
+	}
+	a.navigate("/history")
+	click(t, tt, "Let's move the design review to Thursday afternoon.")
+	open := func() func() {
+		var ready func()
+		a.postQueue = func(fn func()) { ready = fn }
+		click(t, tt, "Play")
+		a.postQueue = nil
+		return ready
+	}
+	first := open()
+	a.navigate("/logs")
+	frames(tt)
+	a.navigate("/history")
+	frames(tt)
+	second := open()
+	rev := a.rev.Peek()
+	first()
+	if !players[0].closed || a.hist.play.p != nil || a.rev.Peek() != rev {
+		t.Fatal("late open displaced the second request")
+	}
+	second()
+	if !players[1].playing {
+		t.Fatal("second player never started")
+	}
+	a.deleteRecordings()
+	frames(tt)
+	if a.hist.sel != histInserted || !players[1].closed {
+		t.Fatal("deleting just the recording should leave the panel but close the player")
 	}
 }

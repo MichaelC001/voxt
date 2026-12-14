@@ -74,6 +74,9 @@ func modelKey(m local.Model) string {
 // shownModels are the models of list a feature's select offers: not the
 // hidden ones, but its current choice want (hidden or not).
 func (a *app) shownModels(list []local.Model, want string) []local.Model {
+	if len(a.prefs.Models.Hidden) == 0 {
+		return list
+	}
 	want = strings.TrimSpace(want)
 	var out []local.Model
 	for _, m := range list {

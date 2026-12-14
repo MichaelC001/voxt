@@ -33,6 +33,7 @@ type stream struct {
 	closed     atomic.Bool
 
 	// Send and Finish (one goroutine).
+	enc      encoder
 	chunk    asr.Rechunk
 	seq      int32
 	finished bool
@@ -209,7 +210,7 @@ func (s *stream) connErr(err error) error {
 }
 
 func (s *stream) write(f Frame) error {
-	b, err := Encode(f)
+	b, err := s.enc.encode(f)
 	if err != nil {
 		return asr.Errorf(ID, asr.KindProtocol, "cannot encode a frame: %v", err)
 	}

@@ -132,6 +132,10 @@ func AppOf(path string) string {
 	return path[:i+len(".app")]
 }
 
+// BackgroundEnv distinguishes an explicit background launch from Finder
+// starting the agent bundle (in both cases macOS leaves it inactive).
+const BackgroundEnv = "VOXTMINI_BACKGROUND"
+
 // launchSelf opens VoxtMini in the background without bringing it to the
 // front. When invoked from inside an .app bundle it opens that bundle;
 // otherwise it falls back to `open -g -b dev.hehehai.voxtmini`.
@@ -147,9 +151,12 @@ func launchSelf() error {
 // launchArgs builds /usr/bin/open arguments: -g, safe env vars, and either
 // the enclosing .app bundle or -b BundleID.
 func launchArgs(env []string, app string) []string {
-	args := []string{"-g"}
+	args := []string{"-g", "--env", BackgroundEnv + "=1"}
 	for _, kv := range env {
 		k, _, _ := strings.Cut(kv, "=")
+		if k == BackgroundEnv {
+			continue
+		}
 		if k == "HOME" || k == "ACTNOW_FAMILY_DIR" || strings.HasPrefix(k, "VOXTMINI_") {
 			args = append(args, "--env", kv)
 		}

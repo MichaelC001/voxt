@@ -17,7 +17,6 @@ import (
 	"github.com/hehehai/VoxtMini/internal/llmrt/llmrttest"
 	"github.com/hehehai/VoxtMini/internal/models"
 	"github.com/hehehai/VoxtMini/internal/omni/omnitest"
-	"github.com/hehehai/VoxtMini/internal/resident"
 	"github.com/hehehai/VoxtMini/internal/session"
 	"github.com/hehehai/VoxtMini/internal/settings"
 	famruntime "github.com/hehehai/actnowkit/runtime"
@@ -151,7 +150,7 @@ func TestModelBytes(t *testing.T) {
 	pm := (&fakeProcMemory{mem: map[int]int64{}}).install(t)
 	m, _ := models.Lookup(models.LLMFast)
 	loaded := func(pid int, reported int64) int64 {
-		return modelBytes(resident.Event{Kind: resident.Loaded, ID: m.ID, PID: pid, Bytes: reported}, m)
+		return modelBytes(processBytes(pid, reported), m)
 	}
 	pm.set(41, 3<<30)
 	pm.set(42, 0)

@@ -4,6 +4,8 @@ package models
 // and as a claim (family spec §7.3), and where it is on disk.
 
 import (
+	"slices"
+
 	"github.com/hehehai/actnowkit/hfhub"
 	fammodels "github.com/hehehai/actnowkit/models"
 )
@@ -30,25 +32,23 @@ func (m Model) Entry(rev string) hfhub.Entry {
 		rev = m.Revision
 	}
 	e := hfhub.Entry{ID: m.ID, Repo: m.Repo, Revision: rev, Family: m.Family, Role: m.Kind.Role()}
-	for _, f := range m.Files {
+	e.Files = hubFiles(m.Files)
+	for _, a := range m.Aux {
+		e.Aux = append(e.Aux, hfhub.Aux{Repo: a.Repo, Revision: a.Revision, Files: hubFiles(a.Files)})
+	}
+	return e
+}
+
+func hubFiles(files []File) []hfhub.File {
+	out := slices.Grow([]hfhub.File(nil), len(files))
+	for _, f := range files {
 		hf := hfhub.File{Path: f.Path, Size: f.Size}
 		if f.LFS {
 			hf.SHA256 = f.SHA256
 		}
-		e.Files = append(e.Files, hf)
+		out = append(out, hf)
 	}
-	for _, a := range m.Aux {
-		ha := hfhub.Aux{Repo: a.Repo, Revision: a.Revision}
-		for _, f := range a.Files {
-			hf := hfhub.File{Path: f.Path, Size: f.Size}
-			if f.LFS {
-				hf.SHA256 = f.SHA256
-			}
-			ha.Files = append(ha.Files, hf)
-		}
-		e.Aux = append(e.Aux, ha)
-	}
-	return e
+	return out
 }
 
 // AuxClaims are VoxtMini's claims on m's auxiliary repos, made with
@@ -87,6 +87,7 @@ func (m Model) Claim(rev, origin string) fammodels.Claim {
 		rev = m.Revision
 	}
 	c := fammodels.Claim{Repo: m.Repo, Revision: rev, Model: m.ID, Family: m.Family, Role: m.Kind.Role(), Origin: origin}
+	c.Files = slices.Grow(c.Files, len(m.Files))
 	for _, f := range m.Files {
 		c.Files = append(c.Files, f.Path)
 	}
@@ -105,12 +106,12 @@ func (m Model) Ref(rev string) fammodels.Ref {
 // first of Accept that is installed (fammodels.FindInstalled); "" when
 // none is, or when an auxiliary repo is missing (the download completes
 // it).
-func find(hub string, m Model) (rev string, st fammodels.Status) {
-	rev, st, ok := fammodels.FindInstalled(hub, m.Claim("", ""), m.Accept)
+func find(hub string, m Model) string {
+	rev, _, ok := fammodels.FindInstalled(hub, m.Claim("", ""), m.Accept)
 	if !ok || !auxInstalled(hub, m) {
-		return "", st
+		return ""
 	}
-	return rev, st
+	return rev
 }
 
 // SnapshotDir is the folder a runtime loads m from when its commit rev is
@@ -123,7 +124,7 @@ func SnapshotDir(hub string, m Model, rev string) string {
 // "" when no commit it accepts is complete. Disk only; for tools and
 // tests (the app asks its Manager, which keeps it in memory).
 func Installed(hub string, m Model) string {
-	rev, _ := find(hub, m)
+	rev := find(hub, m)
 	if rev == "" {
 		return ""
 	}

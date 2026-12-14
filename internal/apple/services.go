@@ -2,9 +2,10 @@ package apple
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -82,7 +83,7 @@ func (s *Services) Refresh(ctx context.Context) (Status, error) {
 	case err != nil:
 		return s.Status(), err
 	default:
-		if err := jsonUnmarshal(raw, &st.AppleStatus); err != nil {
+		if err := json.Unmarshal(raw, &st.AppleStatus); err != nil {
 			return s.Status(), err
 		}
 		st.Known = true
@@ -124,36 +125,38 @@ func (s *Services) apples(kind local.Kind) []local.Model {
 
 // Installed lists the downloaded local models, then Apple's. Memory only.
 func (s *Services) Installed(kind local.Kind) []local.Model {
-	return slices.Concat(s.cfg.Local.Installed(kind), s.apples(kind))
+	return append(s.cfg.Local.Installed(kind), s.apples(kind)...)
 }
 
-// ASR opens speech model id: Apple Speech when id names it, or when it is
-// the automatic choice (no downloaded model); else a local model.
 func (s *Services) ASR(ctx context.Context, id string) (asr.Provider, local.Model, error) {
-	m, ok := local.Choose(s.Installed(local.ASR), id)
-	if !ok {
-		if id == SpeechID {
-			return nil, local.Model{}, fmt.Errorf("%w: %w", local.NotInstalledError(local.ASR, id), ErrUnavailable)
-		}
-		return s.cfg.Local.ASR(ctx, id)
-	}
-	if m.ID != SpeechID {
-		return s.cfg.Local.ASR(ctx, m.ID)
-	}
-	return &Speech{h: s.cfg.Helper}, m, nil
+	return open(ctx, s, local.ASR, id, SpeechID, s.cfg.Local.ASR, func() asr.Provider {
+		return &Speech{h: s.cfg.Helper}
+	})
 }
 
-// LLM opens language model id, as ASR.
 func (s *Services) LLM(ctx context.Context, id string) (local.Chat, local.Model, error) {
-	m, ok := local.Choose(s.Installed(local.LLM), id)
-	if !ok {
-		if id == IntelligenceID {
-			return nil, local.Model{}, fmt.Errorf("%w: %w", local.NotInstalledError(local.LLM, id), ErrUnavailable)
+	return open(ctx, s, local.LLM, id, IntelligenceID, s.cfg.Local.LLM, func() local.Chat {
+		return &llm.Client{Backend: &Chat{h: s.cfg.Helper, params: s.paramsNow}, Retry: llm.RetryPolicy{MaxAttempts: 1}}
+	})
+}
+
+// Downloads take priority unless Apple is explicitly selected. Don't try a
+// second model on a runtime failure: fallback is for missing models only.
+func open[T any](ctx context.Context, s *Services, kind local.Kind, id, appleID string,
+	downloaded func(context.Context, string) (T, local.Model, error), apple func() T,
+) (T, local.Model, error) {
+	available := s.apples(kind)
+	if len(available) == 0 || strings.TrimSpace(id) != appleID {
+		if m, ok := local.Choose(s.cfg.Local.Installed(kind), id); ok {
+			return downloaded(ctx, m.ID)
 		}
-		return s.cfg.Local.LLM(ctx, id)
 	}
-	if m.ID != IntelligenceID {
-		return s.cfg.Local.LLM(ctx, m.ID)
+	if len(available) != 0 {
+		return apple(), available[0], nil
 	}
-	return &llm.Client{Backend: &Chat{h: s.cfg.Helper, params: s.paramsNow}, Retry: llm.RetryPolicy{MaxAttempts: 1}}, m, nil
+	if id == appleID {
+		var zero T
+		return zero, local.Model{}, fmt.Errorf("%w: %w", local.NotInstalledError(kind, id), ErrUnavailable)
+	}
+	return downloaded(ctx, id)
 }

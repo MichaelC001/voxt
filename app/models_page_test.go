@@ -356,7 +356,7 @@ func modelShots(t *testing.T, a *app, tt *ui.Tester, save func(string)) {
 			})
 		}
 		save("models-settings-" + c.name)
-		a.modelSet.open = false
+		a.modelSet = nil
 	}
 	a.updateSettings(func(s *settings.Settings) { s.Models.Params = nil })
 	// The page as it was: the setup guide's shots show it behind them.

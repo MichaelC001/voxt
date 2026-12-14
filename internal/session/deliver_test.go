@@ -1,11 +1,11 @@
 package session
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/hehehai/VoxtMini/internal/appctx"
 	"github.com/hehehai/VoxtMini/internal/deliver"
 	"github.com/hehehai/VoxtMini/internal/helper/proto"
 	"github.com/hehehai/VoxtMini/internal/settings"
@@ -46,11 +46,7 @@ func TestDeliverWhereTyping(t *testing.T) {
 			h := newHarness(t, &fakeFile{text: "hello"}, &fakeLLM{text: "Hello."}, func(c *Config, s *settings.Settings) {
 				c.Select = &fakeSelector{text: tc.selection}
 				c.Self = 77 // no Activate: VoxtMini in front stays so
-				c.Scene = &SceneConfig{
-					Rules:     func() (appctx.Rules, bool) { return sceneRules(), true },
-					IsBrowser: func(string) bool { return false },
-					URL:       (&fakeURL{}).read,
-				}
+				c.Scene = &SceneConfig{Rules: sceneRules, URL: (&fakeURL{}).read}
 				c.LLMFirstToken, c.LLMTimeout = time.Second, time.Second
 			})
 			h.text.focus = tc.focus
@@ -166,5 +162,36 @@ func TestKeepClipboard(t *testing.T) {
 		if len(keep) != 1 || keep[0] == restore {
 			t.Errorf("restore %v: keepClipboard %v", restore, keep)
 		}
+	}
+}
+
+// A trigger can ask for a card or clipboard even when the focused app
+// is editable. A failed clipboard operation must not turn into an insert.
+func TestExplicitDelivery(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		copy func(string) error
+		want string
+	}{
+		{"card", nil, "card"},
+		{"clipboard", func(string) error { return nil }, "copy"},
+		{"missing", nil, ""},
+		{"failed", func(string) error { return context.Canceled }, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t, &fakeFile{text: "hello"}, nil, func(c *Config, _ *settings.Settings) { c.Copy = tc.copy })
+			h.audio.maxFrame = 6
+			card := tc.name == "card"
+			if _, err := h.m.Start(StartRequest{Kind: store.KindTranscribe, Target: slack, Card: card, Clipboard: !card}); err != nil {
+				t.Fatal(err)
+			}
+			s := h.rec.wait(t)
+			if s.State != Done || s.Result != "hello" || s.Card != card || s.Copied != (tc.want == "copy") || s.Inserted || len(h.text.pastes()) != 0 {
+				t.Fatalf("state=%s card=%t inserted=%t result=%q", s.State, s.Card, s.Inserted, s.Result)
+			}
+			if e := h.hist.all(); len(e) != 1 || e[0].Delivery != tc.want {
+				t.Fatalf("want history delivery %q, got %+v", tc.want, e)
+			}
+		})
 	}
 }

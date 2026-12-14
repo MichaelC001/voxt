@@ -43,6 +43,7 @@ func (a *app) keepSetting() settings.Models {
 // applyKeepLoaded gives the running runtimes m's idle times
 // (settingsChanged).
 func (a *app) applyKeepLoaded(m settings.Models) {
+	a.pressureKeep(m)
 	speech, language := keepIdle(m)
 	a.async(func() {
 		a.omniMu.Lock()

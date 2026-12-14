@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -22,14 +23,7 @@ import (
 )
 
 func keys(accounts ...string) func(string) bool {
-	return func(a string) bool {
-		for _, x := range accounts {
-			if x == a {
-				return true
-			}
-		}
-		return false
-	}
+	return func(a string) bool { return slices.Contains(accounts, a) }
 }
 
 func TestPresets(t *testing.T) {
@@ -134,6 +128,10 @@ func TestReadyAndChoose(t *testing.T) {
 	}
 	if Name(LLM, settings.Provider{ID: "deepseek"}) != "DeepSeek" || Model(ASR, settings.Provider{ID: "openai"}) != openai.DefaultModel {
 		t.Error("name, model")
+	}
+	alias := settings.Provider{ID: "work", Preset: "openai", Name: "Work"}
+	if name, model := Describe(ASR, alias); name != "Work" || model != openai.DefaultModel {
+		t.Errorf("speech alias: %q, %q", name, model)
 	}
 }
 
@@ -333,5 +331,45 @@ func TestTestLog(t *testing.T) {
 	if level != "warning" || strings.Contains(msg, "sk-123456") ||
 		msg != "connection test of speech openai (model whisper-1): failed in 120ms: asr openai: auth (status 401): Incorrect API key provided: [key]" {
 		t.Errorf("%s %q", level, msg)
+	}
+}
+
+func BenchmarkReadyLLM(b *testing.B) {
+	s := setupSettings()
+	has := keys("llm.deepseek", "llm.dashscope")
+	for b.Loop() {
+		Ready(s, LLM, has)
+	}
+}
+
+func TestReadyCustomOrder(t *testing.T) {
+	s := setupSettings()
+	s.Providers.LLM = append(s.Providers.LLM,
+		settings.Provider{ID: "custom-2", Preset: "custom", Enabled: true, Endpoint: "https://example.com"},
+		settings.Provider{ID: "other", Preset: "unknown", Enabled: true},
+		settings.Provider{ID: "custom-1", Preset: "custom", Enabled: true, Endpoint: "https://example.org"})
+	got := Ready(s, LLM, keys("llm.deepseek"))
+	if len(got) != 3 || got[0].ID != "deepseek" || got[1].ID != "custom-2" || got[2].ID != "custom-1" {
+		t.Fatalf("ready %v", got)
+	}
+}
+
+func TestLookupOnlyChecksChosenSetup(t *testing.T) {
+	p, ok := Lookup(setupSettings(), LLM, "deepseek", func(account string) bool {
+		if account != "llm.deepseek" {
+			t.Errorf("checked unrelated account %q", account)
+		}
+		return true
+	})
+	if !ok || p.ID != "deepseek" {
+		t.Fatal("missing chosen setup")
+	}
+}
+
+func BenchmarkLookupLLM(b *testing.B) {
+	s := setupSettings()
+	has := keys("llm.deepseek", "llm.dashscope")
+	for b.Loop() {
+		Lookup(s, LLM, "deepseek", has)
 	}
 }

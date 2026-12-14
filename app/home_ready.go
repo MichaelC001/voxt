@@ -104,7 +104,10 @@ func (a *app) shortcutReadiness() readiness {
 	openTr := func() { a.navigate("/transcribe") }
 	hs := hotkey.HotkeysOf(a.prefs.Features, hotkey.Transcribe)
 	if len(hs) == 0 {
-		r.kind, r.text, r.action, r.fix = noticeWarn, i18n.T("Transcribe has no shortcut: add one, or start from the menu bar."), i18n.T("Open Transcribe"), openTr
+		r.kind, r.text, r.action, r.fix = noticeWarn, i18n.T("Add a shortcut to start"), i18n.T("Open Transcribe"), openTr
+		if a.prefs.General.MenuBar {
+			r.text = i18n.T("Transcribe has no shortcut: add one, or start from the menu bar.")
+		}
 		return r
 	}
 	// Its own problems only: a clash is reported on the later binding,

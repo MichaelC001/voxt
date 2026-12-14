@@ -87,7 +87,7 @@ func TestSessionAppEnhancement(t *testing.T) {
 			if len(es) != 1 || es[0].RuleID != tc.group || es[0].RuleSource != string(tc.source) || es[0].URLHost != tc.host {
 				t.Errorf("history %+v", es)
 			}
-			if r, ok := a.urlReads["com.google.Chrome"]; tc.front == "com.google.Chrome" && (!ok || r.ok != (tc.opts == "")) {
+			if r, ok := a.urlReads["com.google.Chrome"]; tc.front == "com.google.Chrome" && (!ok || r != (tc.opts == "")) {
 				t.Errorf("url reads %+v", a.urlReads)
 			}
 		})

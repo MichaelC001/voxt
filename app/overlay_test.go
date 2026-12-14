@@ -685,8 +685,8 @@ func TestOverlayInk(t *testing.T) {
 			}
 			if c.name == "live-short" {
 				// The text's measured width and the padding: no guess.
-				tw := a.ov.textW[liveTextKey(short)].w
-				if tw <= layout.RowW || a.ov.w != int(math.Ceil(float64(tw)))+2*layout.LivePadX {
+				tw, known := a.ovTextWidth(liveTextKey(short))
+				if !known || tw <= layout.RowW || a.ov.w != int(math.Ceil(float64(tw)))+2*layout.LivePadX {
 					t.Errorf("the face is %d wide for a text %v wide", a.ov.w, tw)
 				}
 			}

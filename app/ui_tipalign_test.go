@@ -20,7 +20,7 @@ func TestInfoTipCentred(t *testing.T) {
 		{"/models", "Models", "Local models run on this Mac. A remote service gets your audio or text only for a feature you choose it for."},
 		{"/transcribe", "Models", "Automatic: the best installed local model. A remote service is used only if you choose it."},
 		{"/settings/overlay", "Position", "On the display under the pointer."},
-		{"/settings/general", "Show icon in Dock", "Off: the icon shows only while the window is open."},
+		{"/settings/general", "Show icon in Dock", "Off: VoxtMini also stays out of ⌘Tab."},
 	}
 	const scale = 2
 	for _, lang := range []string{"en", "zh-Hans"} {

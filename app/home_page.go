@@ -15,6 +15,7 @@ package main
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -58,86 +59,97 @@ type dayStats struct {
 	byKind       map[store.Kind]int
 }
 
-// readHome reads the recent results and today's numbers (since midnight
-// at now) from the history: entries come newest first, so it reads pages
-// until one is older than today.
-func readHome(ctx context.Context, h store.History, now time.Time) (dayStats, []store.Entry, error) {
+type homeResults struct {
+	today  dayStats
+	recent []store.Entry
+	tray   []string
+}
+
+// The tray only looks at the newest 20 entries. Home shares that read,
+// continuing in larger pages only if it still needs results or today's totals.
+func readHome(ctx context.Context, h store.History, now time.Time, home bool) (*homeResults, error) {
+	q := store.HistoryQuery{Limit: 20}
+	es, err := h.List(ctx, q)
+	if err != nil {
+		return nil, err
+	}
+	out := &homeResults{tray: uitext.RecentResults(es, trayRecentN)}
+	if !home {
+		return out, nil
+	}
 	y, m, d := now.Date()
 	midnight := time.Date(y, m, d, 0, 0, 0, 0, now.Location())
-	st := dayStats{byKind: map[store.Kind]int{}}
-	var recent []store.Entry
-	const page = 200
-	for off := 0; ; off += page {
-		es, err := h.List(ctx, store.HistoryQuery{Limit: page, Offset: off})
-		if err != nil {
-			return st, recent, err
-		}
-		older := false
+	out.today.byKind = map[store.Kind]int{}
+	for {
 		for _, e := range es {
-			done := e.Status == store.StatusDone && strings.TrimSpace(e.Result) != ""
-			if done && len(recent) < homeRecent {
-				recent = append(recent, e)
-			}
-			if e.CreatedAt.Before(midnight) {
-				older = true
+			if e.Status != store.StatusDone || strings.TrimSpace(e.Result) == "" {
 				continue
 			}
-			if done {
-				st.count++
-				st.chars += countChars(e.Result)
-				st.byKind[e.Kind]++
+			if len(out.recent) < homeRecent {
+				out.recent = append(out.recent, e)
+			}
+			if !e.CreatedAt.Before(midnight) {
+				out.today.count++
+				out.today.chars += countChars(e.Result)
+				out.today.byKind[e.Kind]++
 			}
 		}
-		if len(es) < page || (older && len(recent) >= homeRecent) {
-			return st, recent, nil
+		if len(es) < q.Limit || (len(out.recent) == homeRecent && es[len(es)-1].CreatedAt.Before(midnight)) {
+			return out, nil
+		}
+		q.Offset += q.Limit
+		q.Limit = 200
+		es, err = h.List(ctx, q)
+		if err != nil {
+			return out, err // the tray's results are still valid
 		}
 	}
 }
 
-// loadHome reads Home's numbers and recent results in the background.
+// loadHome refreshes Home and the menu bar together. A tray-only read
+// supersedes any older Home read too; Home catches up when shown.
 func (a *app) loadHome() {
 	hm := &a.hm
+	home := a.currentPage() == "home" && !a.winAway && !a.settingsOpen
 	hm.seq++
-	hm.loading, hm.stale = true, false
-	seq := hm.seq
-	h := a.lib.store.History()
+	hm.loading, hm.stale = home, !home
+	if !home && a.tray == nil && a.win != nil {
+		return
+	}
+	seq, h := hm.seq, a.lib.store.History()
 	a.async(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		st, recent, err := readHome(ctx, h, time.Now())
+		out, err := readHome(ctx, h, time.Now(), home)
 		a.post(func() {
-			if seq != a.hm.seq {
+			if seq != hm.seq {
 				return
 			}
-			hm := &a.hm
+			if out != nil && !slices.Equal(a.recent, out.tray) {
+				a.recent = out.tray
+				a.buildTrayMenu()
+			}
+			if !home {
+				return
+			}
 			hm.loading, hm.read = false, true
 			if err != nil {
 				hm.err = err.Error()
 				return
 			}
-			hm.today, hm.recent, hm.err = st, recent, ""
-			if len(recent) > 0 {
+			hm.today, hm.recent, hm.err = out.today, out.recent, ""
+			if len(out.recent) > 0 {
 				a.markTried() // a history from before the flag
 			}
 		})
 	})
 }
 
-// homeChanged runs when the history changed: Home reads it again now
-// when it shows, else when it shows next.
-func (a *app) homeChanged() {
-	if a.currentPage() == "home" && !a.settingsOpen {
-		a.loadHome()
-		return
-	}
-	a.hm.stale = true
-}
-
 func (a *app) homePage() {
 	c := ui.Current()
 	t := curTheme(c)
 	hm := &a.hm
-	if !hm.loading && (!hm.read || hm.stale) {
+	if !a.winAway && !a.settingsOpen && !hm.loading && (!hm.read || hm.stale) {
 		a.loadHome()
 	}
 	if !a.perms.checked {
@@ -332,15 +344,12 @@ func (a *app) homeRecentList() {
 // details open.
 func (a *app) openHistoryEntry(e store.Entry) {
 	h := &a.hist
-	for i, kd := range store.Kinds {
-		if kd == e.Kind {
-			if h.tab != i {
-				h.tab, h.listFor = i, ""
-			}
-		}
+	if i := slices.Index(store.Kinds, e.Kind); i >= 0 {
+		h.tab = i
 	}
-	h.query = ""
-	h.sel = e.ID
+	h.stopRead()
+	h.query, h.read = "", false
+	h.sel, h.anchor = e.ID, &e
 	a.navigate("/history")
 }
 

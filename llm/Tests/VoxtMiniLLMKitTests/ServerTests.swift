@@ -55,6 +55,8 @@ final class Lines: @unchecked Sendable {
     private var all: [Incoming] = []
 
     func add(_ data: Data) {
+        XCTAssertEqual(data.last, 0x0A)
+        XCTAssertFalse(data.dropLast().contains(0x0A))
         let m = try! Incoming.decode(data.dropLast())
         lock.withLock { all.append(m) }
     }

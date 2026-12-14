@@ -11,20 +11,19 @@
 // engine, the helper sends notifications that belong to no request
 // (hotkey.event): Config.OnNotify receives those.
 //
-// Imports: core, helper/proto.
+// Imports: core, helper/proto, procio.
 package helper
 
 import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
-	"path/filepath"
-	"runtime"
+	"slices"
 	"time"
 
 	"github.com/hehehai/VoxtMini/internal/core"
 	"github.com/hehehai/VoxtMini/internal/helper/proto"
+	"github.com/hehehai/VoxtMini/internal/procio"
 )
 
 // BinName is the helper's executable, in the app's resources under
@@ -41,24 +40,7 @@ const EnvBin = "VOXTMINI_HELPER"
 // resources (packaged, mygo dev, or go run from the project). It returns
 // an absolute path, or "" when there is none.
 func Find(resources string, env bool) string {
-	if p := os.Getenv(EnvBin); p != "" && env {
-		if abs, err := filepath.Abs(p); err == nil {
-			return abs
-		}
-		return p
-	}
-	for _, p := range []string{
-		filepath.Join(resources, "helper", BinName),
-		filepath.Join(resources, runtime.GOOS+"-"+runtime.GOARCH, "helper", BinName),
-	} {
-		if st, err := os.Stat(p); err == nil && !st.IsDir() {
-			if abs, err := filepath.Abs(p); err == nil {
-				return abs
-			}
-			return p
-		}
-	}
-	return ""
+	return procio.Find(resources, "helper", BinName, EnvBin, env)
 }
 
 // State is where the helper process is in its life.
@@ -106,15 +88,7 @@ type Status struct {
 
 // Has reports whether the ready helper implements method.
 func (s Status) Has(method string) bool {
-	if s.State != Ready || s.Hello == nil {
-		return false
-	}
-	for _, m := range s.Hello.Methods {
-		if m == method {
-			return true
-		}
-	}
-	return false
+	return s.State == Ready && s.Hello != nil && slices.Contains(s.Hello.Methods, method)
 }
 
 // StatusChanged is published on the core.Bus whenever the helper's

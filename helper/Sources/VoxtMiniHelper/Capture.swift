@@ -72,7 +72,7 @@ private func transportName(_ t: UInt32) -> String? {
     }
 }
 
-private func inputDeviceIDs() -> (all: [AudioObjectID], defaultID: AudioObjectID) {
+private func deviceIDs() -> (all: [AudioObjectID], defaultID: AudioObjectID) {
     var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDevices,
                                              mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
     var size: UInt32 = 0
@@ -83,28 +83,25 @@ private func inputDeviceIDs() -> (all: [AudioObjectID], defaultID: AudioObjectID
     }
     var def = AudioObjectID(0)
     _ = property(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyDefaultInputDevice, &def)
-    return (ids.filter { inputChannelCount($0) > 0 }, def)
+    return (ids, def)
 }
 
 /// The audio inputs, the default one first.
 func captureDevices() -> [CaptureDevice] {
-    let (ids, def) = inputDeviceIDs()
+    let (ids, def) = deviceIDs()
     var out: [CaptureDevice] = []
     for id in ids {
-        guard let uid = stringProperty(id, kAudioDevicePropertyDeviceUID) else { continue }
+        let channels = inputChannelCount(id)
+        guard channels > 0, let uid = stringProperty(id, kAudioDevicePropertyDeviceUID) else { continue }
         var rate = Float64(0)
         _ = property(id, kAudioDevicePropertyNominalSampleRate, &rate)
         var transport = UInt32(0)
         _ = property(id, kAudioDevicePropertyTransportType, &transport)
         out.append(CaptureDevice(id: uid, name: stringProperty(id, kAudioObjectPropertyName) ?? uid,
-                                 channels: inputChannelCount(id), sampleRate: Int(rate), default: id == def,
+                                 channels: channels, sampleRate: Int(rate), default: id == def,
                                  transport: transportName(transport)))
     }
     return out.sorted { $0.default && !$1.default }
-}
-
-private func findDevice(uid: String) -> AudioObjectID? {
-    inputDeviceIDs().all.first { stringProperty($0, kAudioDevicePropertyDeviceUID) == uid }
 }
 
 private func deviceName(_ id: AudioObjectID) -> String {
@@ -323,14 +320,13 @@ private final class CaptureRun: @unchecked Sendable {
     /// Builds and starts an engine on uid (nil: the default input).
     private func startEngine(uid: String?) throws {
         let setupStart = monotonicMs()
-        let (ids, def) = inputDeviceIDs()
-        let device: AudioObjectID
-        if let uid {
-            guard let id = findDevice(uid: uid) else { throw RPCError(Code.deviceUnavailable, "input \(uid) not found") }
-            device = id
-        } else {
-            guard def != 0, ids.contains(def) else { throw RPCError(Code.deviceUnavailable, "no default input") }
-            device = def
+        let (ids, def) = deviceIDs()
+        guard let device = CaptureConfigChangePolicy.inputDevice(
+            requestedUID: uid, devices: ids, defaultDevice: def,
+            uid: { stringProperty($0, kAudioDevicePropertyDeviceUID) }, hasInput: { inputChannelCount($0) > 0 }
+        ) else {
+            if let uid { throw RPCError(Code.deviceUnavailable, "input \(uid) not found") }
+            throw RPCError(Code.deviceUnavailable, "no default input")
         }
         let engine = AVAudioEngine()
         let input = engine.inputNode

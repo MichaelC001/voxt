@@ -4,6 +4,34 @@ All notable changes to VoxtMini. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+## [0.1.0-beta.16] - 2026-12-14
+
+### Changed
+
+- The menu bar and Dock icons can now be hidden independently. If you hide both and keep VoxtMini running, open it again from Finder or Spotlight to bring back the window.
+- Dialogs and drawers open and close over a blurred background. Switching pages, settings and tabs uses a short fade. The effects respect Reduce Motion and Reduce Transparency.
+- Large dictionaries and long histories take less work to load. Long recordings and retries use less memory, and the local Qwen3-ASR model starts faster.
+
+### Fixed
+
+- When a trigger requires a specific microphone, stopping early no longer lets audio from a fallback microphone reach recognition or history.
+- Stopping a long recording no longer keeps an unusable speech preview open. Cancelling before insertion prevents a late paste.
+- History keeps the selected entry and follow-up draft while loading more results. Finishing a recording retry while moving the recordings folder no longer leaves a temporary copy behind.
+
+### 中文
+
+#### 变更
+
+- 菜单栏和程序坞图标可以分别关闭。两个图标都隐藏且应用在后台运行时，从访达或聚焦搜索重新打开 VoxtMini 即可显示主窗口。
+- 弹窗和抽屉展开、收起时，背景随之模糊、变暗。切换页面、设置分类和标签时内容轻柔淡入，并遵循减少动态效果和降低透明度的设置。
+- 优化大型词典和历史记录的加载，降低长录音和重试时的内存占用，加快本地 Qwen3-ASR 模型启动。
+
+#### 修复
+
+- 外部触发器要求严格使用指定麦克风时，即使提前停止录音，也不会把备用麦克风的音频送去识别或写入历史记录。
+- 长录音停止后及时关闭无法复用的实时预览。插入前取消，不会再延迟粘贴。
+- 历史记录分页加载时保留选中项和追问草稿。重试识别期间迁移录音目录，成功后不再遗留临时录音。
+
 ## [0.1.0-beta.15] - 2026-12-13
 
 ### Fixed

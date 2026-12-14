@@ -1,14 +1,12 @@
 package omni
 
 import (
-	"bytes"
 	"context"
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"io"
 	"math"
-	"mime/multipart"
 	"net/http"
 	"strconv"
 	"sync"
@@ -55,21 +53,16 @@ func (v *VAD) Speech(ctx context.Context, pcm []byte, rate int) ([]vad.Segment, 
 	}
 	defer l.release()
 	t := v.spec.VAD
-	var b bytes.Buffer
-	w := multipart.NewWriter(&b)
-	_ = w.WriteField("threshold", strconv.FormatFloat(t.Threshold, 'g', -1, 64))
-	_ = w.WriteField("min_speech_duration_ms", itoa(int(t.MinSpeech/time.Millisecond)))
-	_ = w.WriteField("min_silence_duration_ms", itoa(int(t.MinSilence/time.Millisecond)))
-	_ = w.WriteField("speech_pad_ms", itoa(int(t.SpeechPad/time.Millisecond)))
-	fw, _ := w.CreateFormFile("file", "audio.wav")
-	_, _ = fw.Write(asr.WAV(pcm, sampleRate))
-	_ = w.Close()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, l.endpoint().base()+"/v1/vad/speech_timestamps", &b)
+	req, release, err := l.endpoint().audioRequest(ctx, "/v1/vad/speech_timestamps", pcm, [][2]string{
+		{"threshold", strconv.FormatFloat(t.Threshold, 'g', -1, 64)},
+		{"min_speech_duration_ms", itoa(int(t.MinSpeech / time.Millisecond))},
+		{"min_silence_duration_ms", itoa(int(t.MinSilence / time.Millisecond))},
+		{"speech_pad_ms", itoa(int(t.SpeechPad / time.Millisecond))},
+	})
 	if err != nil {
 		return nil, err
 	}
-	req.Header = l.endpoint().header()
-	req.Header.Set("Content-Type", w.FormDataContentType())
+	defer release()
 	resp, err := loopback.Do(req)
 	if err != nil {
 		return nil, asr.NetError(ctx, Provider, err)

@@ -46,13 +46,10 @@
 package compose
 
 import (
-	"embed"
 	"errors"
 	"fmt"
 	"maps"
-	"regexp"
 	"strings"
-	"unicode"
 
 	"github.com/hehehai/VoxtMini/internal/lang"
 )
@@ -185,35 +182,6 @@ func (o Output) Profile() string {
 	return task + ":" + strings.Join(caps, "+")
 }
 
-//go:embed templates
-var templates embed.FS
-
-func template(set, name string) string {
-	b, err := templates.ReadFile("templates/" + set + "/" + name + ".txt")
-	if err != nil {
-		panic(fmt.Sprintf("compose: no template %s/%s", set, name))
-	}
-	return strings.TrimRight(string(b), "\n")
-}
-
-// TemplateSet is the set of rules for a main language: Chinese for
-// Chinese, English for English and Japanese.
-func TemplateSet(mainLanguage string) string {
-	if lang.Canonical(mainLanguage) == lang.Chinese {
-		return Chinese
-	}
-	return English
-}
-
-// Limits of the glossary. A dictionary of up to GlossaryAllUpTo terms
-// goes in whole, in its order; a larger one only with the terms found in
-// the text: unrelated terms would only cost tokens and distract the model.
-const (
-	MaxGlossaryTerms = 60
-	MaxGlossaryChars = 2000
-	GlossaryAllUpTo  = 30
-)
-
 // Messages is the request's messages, in order: System, History, User.
 func (o Output) Messages() []Message {
 	out := []Message{{Role: "system", Content: o.System}}
@@ -262,8 +230,11 @@ func Build(in Input) (Output, error) {
 		"SIMPLIFIED": on(in.Task != Translate && lang.Canonical(in.MainLanguage) != lang.Japanese),
 	}
 	render := func(name string, extra map[string]string) string {
-		x := maps.Clone(flags)
-		maps.Copy(x, extra)
+		x := flags
+		if len(extra) > 0 {
+			x = maps.Clone(flags)
+			maps.Copy(x, extra)
+		}
 		return Render(template(set, name), vars, x)
 	}
 
@@ -312,18 +283,16 @@ func Build(in Input) (Output, error) {
 		add("scene", render("scene", map[string]string{"SCENE_PROMPT": Render(strings.TrimSpace(s.Prompt), vars, nil)}))
 	}
 	out := Output{Language: set}
-	g := Glossary(in.Glossary, in.Instruction+"\n"+in.Text, set)
-	if len(distinctTerms(in.Glossary)) <= GlossaryAllUpTo {
-		if g != "" {
-			add("glossary", render("glossary", map[string]string{"GLOSSARY": g}))
-		}
-	} else {
+	g, filtered := glossary(in.Glossary, in.Instruction, in.Text, set)
+	if filtered {
 		// The rule is the same for every dictation; the terms, which the
 		// text picks, open the user message.
 		add("glossary", render("glossary-user", nil))
 		if g != "" {
 			out.Glossary = wrap("glossary", g)
 		}
+	} else if g != "" {
+		add("glossary", render("glossary", map[string]string{"GLOSSARY": g}))
 	}
 	switch {
 	case in.Task == Rewrite && in.Answer:
@@ -404,189 +373,3 @@ func wrap(tag, text string) string {
 
 // UserMessage wraps the input for the user message.
 func UserMessage(text string) string { return wrap("input", text) }
-
-// Variables are the public variables of in, in template set set's
-// language.
-func Variables(in Input, set string) map[string]string {
-	name := func(code string) string {
-		if l, ok := lang.Lookup(code); ok {
-			return l.NameIn(set)
-		}
-		return code
-	}
-	sep := ", "
-	if set == Chinese {
-		sep = "、"
-	}
-	var others []string
-	for _, c := range in.OtherLanguages {
-		if c = strings.TrimSpace(c); c != "" && lang.Canonical(c) != lang.Canonical(in.MainLanguage) {
-			others = append(others, name(c))
-		}
-	}
-	app := ""
-	if in.Scene != nil {
-		app = strings.TrimSpace(in.Scene.AppName)
-	}
-	main := name(in.MainLanguage)
-	if strings.TrimSpace(in.MainLanguage) == "" {
-		main = name("en")
-	}
-	return map[string]string{
-		"USER_MAIN_LANGUAGE":   main,
-		"USER_OTHER_LANGUAGES": strings.Join(others, sep),
-		"TARGET_LANGUAGE":      LanguageName(in.TargetLanguage, set),
-		"APP_NAME":             app,
-	}
-}
-
-// VariableNames are the variables a user's prompt may use, for the
-// feature pages.
-var VariableNames = []string{"USER_MAIN_LANGUAGE", "USER_OTHER_LANGUAGES", "TARGET_LANGUAGE", "APP_NAME"}
-
-// TaskVariables are the variables task's prompt can use: TARGET_LANGUAGE
-// is Translate's only.
-func TaskVariables(task Task) []string {
-	var out []string
-	for _, v := range VariableNames {
-		if v != "TARGET_LANGUAGE" || task == Translate {
-			out = append(out, v)
-		}
-	}
-	return out
-}
-
-var ifBlock = regexp.MustCompile(`(?s)\{\{#if ([A-Z_]+)\}\}(.*?)\{\{/if\}\}`)
-
-// Render fills a template: "{{#if NAME}}…{{/if}}" blocks, then
-// "{{NAME}}" from vars and extra, in one pass (a value is never expanded
-// again). Unknown names stay as written.
-func Render(tpl string, vars, extra map[string]string) string {
-	get := func(k string) (string, bool) {
-		if v, ok := extra[k]; ok {
-			return v, true
-		}
-		v, ok := vars[k]
-		return v, ok
-	}
-	tpl = ifBlock.ReplaceAllStringFunc(tpl, func(m string) string {
-		sub := ifBlock.FindStringSubmatch(m)
-		if v, _ := get(sub[1]); strings.TrimSpace(v) != "" {
-			return sub[2]
-		}
-		return ""
-	})
-	var pairs []string
-	for k, v := range vars {
-		if _, over := extra[k]; !over {
-			pairs = append(pairs, "{{"+k+"}}", v)
-		}
-	}
-	for k, v := range extra {
-		pairs = append(pairs, "{{"+k+"}}", v)
-	}
-	return strings.NewReplacer(pairs...).Replace(tpl)
-}
-
-// Glossary lists the terms that fit the limits, one per line ("- Term
-// (heard as: alias, alias)"): a dictionary of at most GlossaryAllUpTo
-// terms whole, in its order, whatever text says (the system prompt stays
-// the same from one dictation to the next, which the model's prompt cache
-// keeps); a larger one only with the terms found in text (their spelling
-// or an alias, ignoring case and spaces). "" when there are none.
-func Glossary(terms []Term, text, set string) string {
-	norm := func(s string) string {
-		return strings.Map(func(r rune) rune {
-			if unicode.IsSpace(r) || r == '-' || r == '_' {
-				return -1
-			}
-			return unicode.ToLower(r)
-		}, s)
-	}
-	ntext := norm(text)
-	found := func(t Term) bool {
-		if ntext == "" {
-			return false
-		}
-		for _, s := range append([]string{t.Term}, t.Aliases...) {
-			if n := norm(s); n != "" && strings.Contains(ntext, n) {
-				return true
-			}
-		}
-		return false
-	}
-	all := distinctTerms(terms)
-	var mentioned []Term
-	for _, t := range all {
-		if found(t) {
-			mentioned = append(mentioned, t)
-		}
-	}
-	heard := "heard as"
-	sep := ", "
-	if set == Chinese {
-		heard, sep = "可能被听成", "、"
-	}
-	if len(all) > GlossaryAllUpTo {
-		all = mentioned
-	}
-	var lines []string
-	size := 0
-	for _, t := range all {
-		line := "- " + t.Term
-		var aliases []string
-		for _, a := range t.Aliases {
-			if a = strings.TrimSpace(a); a != "" && !strings.EqualFold(a, t.Term) {
-				aliases = append(aliases, a)
-			}
-		}
-		if len(aliases) > 0 {
-			if set == Chinese {
-				line += "（" + heard + "：" + strings.Join(aliases, sep) + "）"
-			} else {
-				line += " (" + heard + ": " + strings.Join(aliases, sep) + ")"
-			}
-		}
-		if len(lines) == MaxGlossaryTerms || size+len(line) > MaxGlossaryChars {
-			break
-		}
-		lines = append(lines, line)
-		size += len(line) + 1
-	}
-	return strings.Join(lines, "\n")
-}
-
-// distinctTerms are terms trimmed, each once (ignoring case), without
-// empty ones.
-func distinctTerms(terms []Term) []Term {
-	var out []Term
-	seen := map[string]bool{}
-	for _, t := range terms {
-		t.Term = strings.TrimSpace(t.Term)
-		if t.Term == "" || seen[strings.ToLower(t.Term)] {
-			continue
-		}
-		seen[strings.ToLower(t.Term)] = true
-		out = append(out, t)
-	}
-	return out
-}
-
-// Clean tidies a model's answer to input: without the <input> tags a
-// model echoed, or the quotes it wrapped the whole answer in (unless the
-// input was quoted so itself).
-func Clean(out, input string) string {
-	s := strings.TrimSpace(out)
-	s = strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(s, "<input>"), "</input>"))
-	in := strings.TrimSpace(input)
-	for _, q := range [][2]string{{`"`, `"`}, {"“", "”"}, {"「", "」"}} {
-		wrapped := func(t string) bool {
-			return len(t) > len(q[0])+len(q[1]) && strings.HasPrefix(t, q[0]) && strings.HasSuffix(t, q[1]) &&
-				!strings.Contains(t[len(q[0]):len(t)-len(q[1])], q[0])
-		}
-		if wrapped(s) && !wrapped(in) {
-			s = strings.TrimSpace(s[len(q[0]) : len(s)-len(q[1])])
-		}
-	}
-	return s
-}

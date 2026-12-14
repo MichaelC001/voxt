@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -194,6 +195,80 @@ func TestHistoryCleanupDaily(t *testing.T) {
 	}
 }
 
+// Move and Export both report 0 through total. Two bursts of tiny files
+// separated by one slow copy should still show intermediate progress.
+func TestHistoryWorkProgress(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const total = 10_000
+		var queue []func()
+		a := &app{postQueue: func(fn func()) { queue = append(queue, fn) }}
+		_, progress := a.startWork("move")
+		defer a.endWork()
+		for i := 0; i <= total; i++ {
+			if i == total/2 {
+				time.Sleep(100 * time.Millisecond)
+			}
+			progress(i, total)
+		}
+		progress(total, total)
+		t.Logf("%d recordings: %d progress posts", total, len(queue))
+		want := []int{0, total / 2, total}
+		if len(queue) != len(want) {
+			t.Fatalf("want %d posts, got %d", len(want), len(queue))
+		}
+		for i, fn := range queue {
+			fn()
+			if a.histSet.done != want[i] || a.histSet.total != total {
+				t.Errorf("post %d: got %d/%d, want %d/%d", i, a.histSet.done, a.histSet.total, want[i], total)
+			}
+		}
+	})
+}
+
+// A second picker result must not replace a running job. After Cancel,
+// even an update already on the main queue can't redraw the next job.
+func TestHistoryWorkCancel(t *testing.T) {
+	a, _, tt := newTestApp(t)
+	openHistSettings(t, a, tt)
+	ctx, progress := a.startWork("export")
+	progress(0, 10)
+	frames(tt)
+	if !has(tt, "Exporting the recordings… 0 of 10") {
+		t.Fatalf("missing progress: %q", firstTexts(tt))
+	}
+	a.moveRecordings(t.TempDir())
+	a.exportRecordings(t.TempDir(), false)
+	if a.histSet.busy != "export" || ctx.Err() != nil {
+		t.Fatal("a second job displaced the export")
+	}
+	var queue []func()
+	a.postQueue = func(fn func()) { queue = append(queue, fn) }
+	progress(10, 10)
+	click(t, tt, "Cancel")
+	if ctx.Err() != context.Canceled {
+		t.Fatal("Cancel did not stop the export")
+	}
+	a.endWork()
+	_, next := a.startWork("move")
+	defer a.endWork()
+	next(0, 5)
+	if len(queue) != 2 {
+		t.Fatalf("got %d posts, want 2", len(queue))
+	}
+	a.postQueue = nil
+	queue[1]()
+	rev := a.rev.Peek()
+	queue[0]()
+	if a.histSet.done != 0 || a.histSet.total != 5 || a.rev.Peek() != rev {
+		t.Errorf("late export progress changed or redrew the move: %d/%d", a.histSet.done, a.histSet.total)
+	}
+	a.histSet.open = false
+	next(5, 5)
+	if a.histSet.done != 5 || a.rev.Peek() != rev {
+		t.Error("hidden progress should advance without a redraw")
+	}
+}
+
 // TestHistoryRecordingsFolder: Choose… moves the recordings and saves
 // the folder; new recordings go there; Use the default moves them back;
 // a folder missing at the start falls back to the default and says so.
@@ -239,9 +314,15 @@ func TestHistoryRecordingsFolder(t *testing.T) {
 	if !hasPrefix(tt, ext+" is not available") {
 		t.Errorf("no notice: %q", firstTexts(tt))
 	}
-	// It comes back: opening the dialog finds it.
+	// It comes back: opening the dialog finds it. A check from before
+	// the drive returned must not switch the store back to the default.
+	var late func()
+	b.postQueue = func(fn func()) { late = fn }
+	b.applyAudioDir()
+	b.postQueue = nil
 	os.Rename(ext+"-away", ext)
 	click(t, tt, "History settings")
+	late()
 	if b.lib.store.History().AudioDir() != ext || b.histSet.audioMissing != "" {
 		t.Errorf("back: %s %q", b.lib.store.History().AudioDir(), b.histSet.audioMissing)
 	}
@@ -314,4 +395,82 @@ func historySettingsShots(a *app, save func(string)) {
 	hs.pruneAsk, hs.pruneN = true, 12
 	save("history-settings-ask")
 	hs.pruneAsk, hs.open, hs.formFor = false, false, ""
+}
+
+func TestHistorySettingsLateReads(t *testing.T) {
+	a, _, tt := newTestApp(t)
+	seedAged(t, a, 1, 10)
+	openHistSettings(t, a, tt)
+	var queue []func()
+	a.postQueue = func(fn func()) { queue = append(queue, fn) }
+	a.loadRecordingUsage()
+	a.askCleanup(settings.History{KeepDays: 7})
+	a.postQueue = nil
+	click(t, tt, "Done")
+	seedAged(t, a, 2)
+	click(t, tt, "History settings")
+	rev := a.rev.Peek()
+	for _, fn := range queue {
+		fn()
+	}
+	if a.rev.Peek() != rev || a.histSet.pruneAsk || !has(tt, "3 recordings · 34 B") {
+		t.Fatalf("late measurement or question in reopened dialog: %q", tt.Texts())
+	}
+	seedAged(t, a, 3)
+	a.historyChanged()
+	if !has(tt, "4 recordings · 45 B") {
+		t.Fatalf("new recording not counted: %q", tt.Texts())
+	}
+}
+
+func TestHistoryCleanupDoneDuringCount(t *testing.T) {
+	a, _, tt := newTestApp(t)
+	seedAged(t, a, 10)
+	openHistSettings(t, a, tt)
+	deferCount := func(days int) func() {
+		t.Helper()
+		var reply func()
+		a.postQueue = func(fn func()) { reply = fn }
+		a.askCleanup(settings.History{KeepDays: days})
+		a.postQueue = nil
+		click(t, tt, "Done")
+		if a.histSet.open {
+			t.Fatal("Done did not close the dialog")
+		}
+		return reply
+	}
+	deferCount(30)() // deletes nothing: Done must not discard the choice
+	if a.settings.Get().History.KeepDays != 30 || a.prefs.History.KeepDays != 30 {
+		t.Fatal("lost a safe choice on Done")
+	}
+	click(t, tt, "History settings")
+	deferCount(7)() // would delete a recording: Done is not consent
+	frames(tt)
+	if a.histSet.pruneAsk || a.settings.Get().History.KeepDays != 30 || len(entryIDs(t, a)) != 1 {
+		t.Fatal("late count asked or saved a destructive change")
+	}
+	click(t, tt, "History settings")
+	stale := deferCount(180)
+	click(t, tt, "History settings")
+	click(t, tt, "Clean up the history")
+	stale()
+	if h := a.settings.Get().History; !h.CleanupOff || h.KeepDays != 30 {
+		t.Fatalf("late count replaced a newer choice: %+v", h)
+	}
+}
+
+func TestHistoryCleanupEscapeDuringCount(t *testing.T) {
+	a, _, tt := newTestApp(t)
+	openHistSettings(t, a, tt)
+	var reply func()
+	a.postQueue = func(fn func()) { reply = fn }
+	a.askCleanup(settings.History{KeepDays: 7})
+	a.postQueue = nil
+	tt.Key(0, ui.KeyEscape)
+	frames(tt)
+	reply()
+	frames(tt)
+	if a.histSet.open || a.settings.Get().History.KeepDays != 0 {
+		t.Fatal("a dismissed choice should not be saved")
+	}
 }

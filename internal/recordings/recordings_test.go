@@ -122,6 +122,25 @@ func TestMove(t *testing.T) {
 	}
 }
 
+// On a move back to the default folder, some files may already be there:
+// fallback recordings, and sessions saved in the new folder after commit.
+func TestMoveBackKeepsRecordingsAtDestination(t *testing.T) {
+	h := openHistory(t, 2)
+	def := h.DefaultAudioDir()
+	h.SetAudioDir(t.TempDir()) // e0.wav is still in def
+	commit := func() error {
+		h.SetAudioDir("")
+		put(t, h, def, "late.wav", "RIFF late")
+		return h.Put(ctx, store.Entry{ID: "late", Kind: store.KindRewrite, CreatedAt: time.Now(), Audio: "late.wav"})
+	}
+	if _, err := Move(ctx, h, def, commit, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := files(t, def); !slices.Equal(got, []string{"e0.wav", "late.wav"}) {
+		t.Errorf("recordings left at destination: %v", got)
+	}
+}
+
 // TestMoveFails: a failed copy partway, a cancel, a failed commit and a
 // file in the way each leave the recordings where they were, in use, and
 // no copy behind.
@@ -241,5 +260,106 @@ func TestExport(t *testing.T) {
 	// Again: the same files, no new numbers.
 	if res, _ := Export(ctx, h, list, out, nil); res.Exported != 3 || len(files(t, filepath.Join(out, "transcription"))) != 3 {
 		t.Errorf("again: %+v %v", res, files(t, filepath.Join(out, "transcription")))
+	}
+}
+
+func BenchmarkSameRecording(b *testing.B) {
+	dir := b.TempDir()
+	a, z := filepath.Join(dir, "a"), filepath.Join(dir, "z")
+	data := make([]byte, 4<<20)
+	for _, name := range []string{a, z} {
+		if err := os.WriteFile(name, data, 0600); err != nil {
+			b.Fatal(err)
+		}
+	}
+	for b.Loop() {
+		if !sameFile(a, z) {
+			b.Fatal("mismatch")
+		}
+	}
+}
+
+func TestSameRecordingAcrossChunks(t *testing.T) {
+	dir := t.TempDir()
+	a, z := filepath.Join(dir, "a"), filepath.Join(dir, "z")
+	for _, size := range []int{0, 16 << 10, 2<<16 + 1} {
+		data := make([]byte, size)
+		write := func(path string) {
+			t.Helper()
+			if err := os.WriteFile(path, data, 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		write(a)
+		write(z)
+		if !sameFile(a, z) {
+			t.Fatalf("identical %d-byte files differ", size)
+		}
+		if size > 0 {
+			data[size-1] = 1
+			write(z)
+			if sameFile(a, z) {
+				t.Fatalf("missed final byte at size %d", size)
+			}
+		}
+	}
+}
+
+// A hard link is a second directory entry. The old one should disappear
+// on commit, so a later history deletion removes the last copy.
+func TestMoveHardLink(t *testing.T) {
+	h := openHistory(t, 2)
+	old, to := t.TempDir(), t.TempDir()
+	src, dst := filepath.Join(old, "e0.wav"), filepath.Join(to, "e0.wav")
+	if err := os.Rename(h.AudioPath("e0.wav"), src); err != nil {
+		t.Fatal(err)
+	}
+	h.SetAudioDir(old)
+	if err := os.Link(src, dst); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Move(ctx, h, to, func() error { h.SetAudioDir(to); return nil }, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(src); !os.IsNotExist(err) {
+		t.Fatalf("old link remains after move: %v", err)
+	}
+	if got, err := os.ReadFile(dst); err != nil || string(got) != "RIFF e0" {
+		t.Fatalf("destination: %q, %v", got, err)
+	}
+	if err := h.Delete(ctx, "e0"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(dst); !os.IsNotExist(err) {
+		t.Errorf("destination remains after delete: %v", err)
+	}
+}
+
+func TestMoveDirectoryAlias(t *testing.T) {
+	h := openHistory(t, 2)
+	to := filepath.Join(t.TempDir(), "alias")
+	if err := os.Symlink(h.AudioDir(), to); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Move(ctx, h, to, func() error { h.SetAudioDir(to); return nil }, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(filepath.Join(to, "e0.wav")); err != nil || string(got) != "RIFF e0" {
+		t.Fatalf("destination: %q, %v", got, err)
+	}
+}
+
+func TestMoveRejectsDestinationSymlink(t *testing.T) {
+	h := openHistory(t, 2)
+	from, to := h.AudioDir(), t.TempDir()
+	dst := filepath.Join(to, "e0.wav")
+	if err := os.Symlink(h.AudioPath("e0.wav"), dst); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Move(ctx, h, to, func() error { h.SetAudioDir(to); return nil }, nil); err == nil || h.AudioDir() != from {
+		t.Fatalf("accepted a link to the old recording: %v", err)
+	}
+	if got, err := os.ReadFile(dst); err != nil || string(got) != "RIFF e0" {
+		t.Fatalf("broken link: %q, %v", got, err)
 	}
 }

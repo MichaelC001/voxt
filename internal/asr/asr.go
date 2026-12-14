@@ -112,7 +112,8 @@ type Streamer interface {
 type Stream interface {
 	// Send sends PCM16LE mono audio at the request's sample rate, any
 	// length (the stream frames it as its speech model wants). It may
-	// block for as long as the connection does.
+	// block for as long as the connection does. The bytes are read-only
+	// and borrowed for this call: copy any needed after Send returns.
 	Send(pcm []byte) error
 	// Finish says there is no more audio; EventFinal follows.
 	Finish() error

@@ -18,24 +18,26 @@ import (
 // Config.BeforeLoad runs first when the process does not hold m.
 func (r *Runtime) modelCall(ctx context.Context, m wire.Model, method string, params any, notify func(wire.Message)) (json.RawMessage, error) {
 	r.mu.Lock()
-	load := r.held != m.ID
+	load := !r.ready() || r.held != m.ID
 	if load {
 		r.held = "" // the process lets the other go for m
 	}
+	r.work++
 	r.report()
 	r.mu.Unlock()
 	if load && r.cfg.BeforeLoad != nil {
 		r.cfg.BeforeLoad(ctx, m.ID)
 	}
-	r.mu.Lock()
-	r.work++
-	r.report()
-	r.mu.Unlock()
-	raw, err := r.Call(ctx, method, params, notify)
+	var raw json.RawMessage
+	p, err := r.ensure(ctx)
+	if err == nil {
+		defer r.release()
+		raw, err = p.call(ctx, method, params, notify)
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.work--
-	if err == nil && r.proc != nil {
+	if err == nil && r.proc == p {
 		var res struct {
 			Memory wire.Memory `json:"memory"`
 		}
@@ -53,8 +55,8 @@ func (r *Runtime) report() {
 	id, pid := r.held, 0
 	if r.proc == nil {
 		id = ""
-	} else if r.proc.cmd.Process != nil {
-		pid = r.proc.cmd.Process.Pid
+	} else {
+		pid = r.proc.PID()
 	}
 	r.tracker.Set(r.events, id, pid, r.work > 0, r.heldBytes)
 }
@@ -75,13 +77,11 @@ func (r *Runtime) gone(p *proc) {
 // reports whether it did.
 func (r *Runtime) UnloadIdle(id string) bool {
 	r.mu.Lock()
-	p := r.proc
-	if p == nil || r.held != id || r.work > 0 || r.inFlight > 0 || p.busy() {
+	if r.held != id || !r.unused() {
 		r.mu.Unlock()
 		return false
 	}
-	r.mu.Unlock()
-	r.shutdown(p, Stopped, "")
+	r.shutdownLocked(Stopped, "")
 	return true
 }
 

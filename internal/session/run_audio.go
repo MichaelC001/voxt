@@ -8,7 +8,6 @@ import (
 
 	"github.com/hehehai/VoxtMini/internal/asr"
 	"github.com/hehehai/VoxtMini/internal/dsp"
-	"github.com/hehehai/VoxtMini/internal/helper/proto"
 	"github.com/hehehai/VoxtMini/internal/vad"
 )
 
@@ -29,57 +28,6 @@ func (r *run) speechLang() string {
 	return MainLanguage(r.settings, r.m.cfg.Locale())
 }
 
-// onAudio handles the recording's events (on the helper's reader
-// goroutine: it must not block).
-func (r *run) onAudio(ev AudioEvent) {
-	switch {
-	case ev.PCM != nil:
-		r.pcm.append(ev.PCM.Data)
-		if r.endw != nil {
-			r.endw.audio(ev.PCM.Data)
-		}
-	case ev.Started != nil:
-		st, at := ev.Started, r.now()
-		if r.req.DeviceOverride != nil && r.req.DeviceOverride.FailMode() && st.FellBack {
-			reason := st.FallbackReason
-			if reason == "" {
-				reason = "fell back to another microphone"
-			}
-			r.setFallbackErr(&proto.Error{
-				Code:    proto.CodeDeviceUnavailable,
-				Message: fmt.Sprintf("microphone %q unavailable: %s", r.req.DeviceOverride.Query, reason),
-			})
-			r.m.update(r, func(s *Snapshot) {
-				s.DeviceID, s.Device, s.FellBack = st.Device, st.DeviceName, st.FellBack
-			})
-			if r.capCancel != nil {
-				r.capCancel()
-			}
-			return
-		}
-		r.m.update(r, func(s *Snapshot) {
-			s.HeardAt, s.DeviceID, s.Device, s.FellBack = at, st.Device, st.DeviceName, st.FellBack
-			s.Waiting = r.waitOf(s)
-		})
-		r.heardAudio()
-		r.logf("debug", "the microphone (%s) gave its first audio %v after the start (helper: %.0f ms)", st.DeviceName,
-			at.Sub(r.m.Current().StartedAt).Round(time.Millisecond), st.StartMS)
-		if st.FellBack {
-			r.logf("warning", "recording from %s: %s", st.DeviceName, st.FallbackReason)
-		}
-	case ev.Level != nil:
-		v := Level(ev.Level.RMS)
-		r.m.update(r, func(s *Snapshot) {
-			s.Levels = append(s.Levels, v)
-			if len(s.Levels) > Bars {
-				s.Levels = s.Levels[len(s.Levels)-Bars:]
-			}
-		})
-	case ev.Restarted != nil:
-		r.logf("warning", "the input restarted (%s, attempt %d)", ev.Restarted.Reason, ev.Restarted.Attempt)
-	}
-}
-
 // feed sends the recording to st as it grows, then Finish; its partials
 // go to the snapshot. The returned channel gets the stream's end: the
 // final result or the error.
@@ -94,18 +42,24 @@ func (r *run) feed(st asr.Stream) chan streamEnd {
 		// here, not on the session's loop (the recording waits meanwhile).
 		gate, closeGate := r.gate()
 		defer closeGate()
+		// Send consumes its input before returning. Both stages can
+		// share one buffer, never the recording the history keeps.
+		var scratch []byte
 		off, sent := 0, 0
 		for {
 			chunk, closed, err := r.pcm.next(r.ctx, off)
 			if err != nil {
+				if r.ctx.Err() == nil {
+					end <- streamEnd{err: err}
+				}
 				return
 			}
 			if len(chunk) > 0 {
 				off += len(chunk)
-				// The recording is kept as it came; the stages make copies.
 				raw := chunk
 				if hp != nil {
-					chunk = hp.Process(chunk)
+					scratch = hp.ProcessInto(scratch, chunk)
+					chunk = scratch
 				}
 				if gate != nil {
 					if hp != nil {
@@ -117,7 +71,8 @@ func (r *run) feed(st asr.Stream) chan streamEnd {
 					continue
 				}
 				if lev != nil {
-					chunk = lev.Process(chunk)
+					scratch = lev.ProcessInto(scratch, chunk)
+					chunk = scratch
 				}
 				if err := st.Send(chunk); err != nil {
 					sendErr <- err
@@ -233,32 +188,39 @@ func (r *run) dspParams() (dsp.Params, bool) {
 // the detection finds no speech at all (nothing is sent). The voice
 // activity model finds the speech when there is one (vad_model.go); else
 // the energy detection runs on the filtered recording and on the
-// original, and keeps the speech either finds. pcm itself is not changed:
-// the history keeps it.
+// original, and keeps the speech either finds. It consumes a private
+// working copy (pcmBuffer.read or the WAV read by Retry), never the
+// original blocks kept for history.
 func (r *run) prepare(pcm []byte) ([]byte, bool) {
 	p, vadOn := r.vadParams()
 	dp, dspOn := r.dspParams()
-	upload := pcm
+	// The model must finish reading raw audio before the filter overwrites it.
+	var segments []vad.Segment
+	var detected bool
+	if vadOn && r.svc.VAD != nil {
+		segments, detected = r.modelSegments(pcm)
+	}
 	var an vad.Analysis
 	switch {
 	case dspOn:
-		f := dsp.ProcessFile(pcm, asr.SampleRate, dp, p)
-		upload, an = f.PCM, f.Analysis
+		f := dsp.ProcessFileInPlace(pcm, asr.SampleRate, dp, p)
+		pcm, an = f.PCM, f.Analysis
 		r.noteDSP(f.Report)
-	case vadOn:
+	case vadOn && (!detected || len(segments) == 0):
 		an = vad.Analyze(pcm, asr.SampleRate, p)
 	}
 	if !vadOn {
-		return upload, true
+		return pcm, true
 	}
-	if m, ok := r.modelAnalysis(pcm, an); ok {
-		an = m
+	if detected {
+		an = vad.FromSegments(segments, len(pcm)/2, an)
+		r.logf("info", "voice activity model: %d segments", len(an.Segments))
 	}
 	if !an.Speech {
 		r.logf("info", "voice activity: no speech (noise floor %.0f dBFS, loudest %.0f dBFS)", an.FloorDB, an.PeakDB)
 		return nil, false
 	}
-	c := vad.Compact(upload, asr.SampleRate, an, p)
+	c := vad.CompactInPlace(pcm, asr.SampleRate, an, p)
 	if c.Changed {
 		r.logf("info", "voice activity: %d segments, sending %v of %v", len(an.Segments), c.Kept.Round(10*time.Millisecond), c.Original.Round(10*time.Millisecond))
 	}

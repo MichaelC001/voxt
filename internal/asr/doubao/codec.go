@@ -89,7 +89,7 @@ type Frame struct {
 	Seq           int32  // when Flags&FlagSeq
 	Event         int32  // when Flags&FlagEvent
 	Code          uint32 // ServerError frames
-	// Payload is uncompressed: Encode compresses it as Compression says,
+	// Payload is uncompressed: encode compresses it as Compression says,
 	// Decode inflates it.
 	Payload []byte
 }
@@ -100,21 +100,31 @@ func (f Frame) Last() bool {
 	return f.Flags&FlagLast != 0 || (f.Flags&FlagSeq != 0 && f.Seq < 0)
 }
 
-// Encode builds the wire bytes of f, compressing its payload.
-func Encode(f Frame) ([]byte, error) {
+// encoder reuses gzip's compression tables for each 200 ms packet of
+// one stream. Reset still produces a standalone gzip member per frame.
+type encoder struct {
+	w *gzip.Writer
+	b bytes.Buffer
+}
+
+func (e *encoder) encode(f Frame) ([]byte, error) {
 	payload := f.Payload
 	switch f.Compression {
 	case CompNone:
 	case CompGzip:
-		var b bytes.Buffer
-		w := gzip.NewWriter(&b)
-		if _, err := w.Write(payload); err != nil {
+		e.b.Reset()
+		if e.w == nil {
+			e.w = gzip.NewWriter(&e.b)
+		} else {
+			e.w.Reset(&e.b)
+		}
+		if _, err := e.w.Write(payload); err != nil {
 			return nil, err
 		}
-		if err := w.Close(); err != nil {
+		if err := e.w.Close(); err != nil {
 			return nil, err
 		}
-		payload = b.Bytes()
+		payload = e.b.Bytes()
 	default:
 		return nil, fmt.Errorf("doubao: unknown compression %d", f.Compression)
 	}

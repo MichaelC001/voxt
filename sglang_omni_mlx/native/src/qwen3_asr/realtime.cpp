@@ -201,7 +201,21 @@ RealtimeSession::RealtimeSession(TranscriptionWorker &worker,
                                  const Qwen3ASRTranscriber &transcriber,
                                  RealtimeSettings settings, Sender sender)
     : RealtimeConnection(std::move(sender)), worker_(worker),
-      transcriber_(transcriber), settings_(settings) {}
+      transcriber_(transcriber), settings_(settings),
+      session_id_(NewEventId().substr(4)) {}
+
+std::shared_ptr<AudioWindowCache>
+RealtimeSession::TakeWindows(const std::string &id) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (id != session_id_ || cancel_->load() || finalizing_ || !segment_ ||
+      segment_->start_sample != 0) {
+    return nullptr;
+  }
+  // Supersede queued refreshes. The HTTP request has its own cancel flag
+  // and a complete recording; it never needs the preview to finish.
+  cancel_->store(true);
+  return segment_->windows;
+}
 
 bool RealtimeSession::Handle(const nlohmann::json &message) {
   const nlohmann::json type = message.value("type", nlohmann::json());
@@ -216,7 +230,8 @@ bool RealtimeSession::Handle(const nlohmann::json &message) {
                         ? NormalizeLanguage(language.get<std::string>())
                         : std::nullopt;
       }
-      Send({{"type", "transcription_session.updated"}});
+      Send({{"type", "transcription_session.updated"},
+            {"realtime_session", session_id_}});
     } else {
     }
     return true;
@@ -289,6 +304,7 @@ void RealtimeSession::StartSegment(long start_sample) {
   segment.start_sample = start_sample;
   segment.next_refresh_sample = start_sample + settings_.first_decode_samples;
   segment.language = language_;
+  segment.windows = std::make_shared<AudioWindowCache>();
   segment_ = std::move(segment);
 }
 
@@ -302,6 +318,7 @@ std::vector<float> RealtimeSession::SegmentSamples(const Segment &segment,
 TranscriptionOptions RealtimeSession::DecodeOptions(Segment &segment) {
   TranscriptionOptions options;
   options.language = segment.language;
+  options.windows = segment.windows;
   const bool use_prefix = segment.decode_count >= kPrefixAfterRefreshCount &&
                           !segment.transcript.empty() &&
                           segment.language.has_value();
@@ -339,7 +356,7 @@ void RealtimeSession::MaybeStartRefresh() {
   int segment_id = 0;
   {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (refreshing_ || finalizing_ || !segment_.has_value() ||
+    if (cancel_->load() || refreshing_ || finalizing_ || !segment_ ||
         EndSample() < segment_->next_refresh_sample) {
       return;
     } else {

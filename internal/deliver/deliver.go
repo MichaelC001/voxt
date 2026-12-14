@@ -231,6 +231,9 @@ func insert(ctx context.Context, io TextIO, r Request) Result {
 	if r.VerifyMS > 0 {
 		retry = DefaultRetryMS
 	}
+	if err := ctx.Err(); err != nil {
+		return failed(res, err)
+	}
 	p, err := io.Paste(ctx, proto.PasteParams{
 		Text: r.Text, KeepClipboard: r.KeepClipboard, RestoreDelayMS: r.RestoreDelayMS,
 		TargetPID: res.To.PID, Press: press, PressDelayMS: r.PressDelayMS, VerifyMS: r.VerifyMS, RetryMS: retry,
@@ -269,8 +272,15 @@ func check(ctx context.Context, io TextIO, r Request) Result {
 		res.Reason = ReasonNoTarget
 		return res
 	}
+	if err := ctx.Err(); err != nil {
+		return failed(res, err)
+	}
 	focus, err := io.Focus(ctx)
 	if err != nil {
+		return failed(res, err)
+	}
+	// A late focus reply must not reactivate the app after cancellation.
+	if err := ctx.Err(); err != nil {
 		return failed(res, err)
 	}
 	self := r.Self != 0 && focus.PID == r.Self

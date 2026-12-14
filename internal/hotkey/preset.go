@@ -62,6 +62,9 @@ func sameHotkeys(hs []settings.Hotkey, h settings.Hotkey) bool {
 	if len(hs) != 1 || trigger(hs[0].Trigger) != trigger(h.Trigger) {
 		return false
 	}
+	if hs[0].Keys == h.Keys {
+		return true
+	}
 	a, err1 := Parse(hs[0].Keys)
 	b, err2 := Parse(h.Keys)
 	return err1 == nil && err2 == nil && a.Equal(b)

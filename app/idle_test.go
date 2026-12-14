@@ -63,9 +63,8 @@ func TestLogLinesRedrawOnlyShownLogs(t *testing.T) {
 	}
 }
 
-// TestMemTickStopsWhileHidden: the Local models page measures every
-// memPoll while the window shows; hidden, the tick stops and sets no
-// timer; shown again, it measures at once and ticks again.
+// TestMemTickStopsWhileHidden: only the visible Models page watches
+// for changes. Hiding stops the watch, showing the window restarts it.
 func TestMemTickStopsWhileHidden(t *testing.T) {
 	a, _, tt := newTestApp(t)
 	timers := (&fakeTimers{}).install(a)
@@ -73,12 +72,13 @@ func TestMemTickStopsWhileHidden(t *testing.T) {
 	a.winShown = func() bool { return shown }
 	a.navigate(modelsPath)
 	frames(tt)
-	if !a.memPolling {
+	if a.memWatch.Load() == nil {
 		t.Fatal("not measuring on the page")
 	}
 	shown = false
+	a.windowAway()
 	timers.advance(memPoll)
-	if a.memPolling {
+	if a.memWatch.Load() != nil {
 		t.Error("still measuring while hidden")
 	}
 	added := timers.added
@@ -88,14 +88,14 @@ func TestMemTickStopsWhileHidden(t *testing.T) {
 	}
 	shown = true
 	a.windowBack()
-	if !a.memPolling {
+	if a.memWatch.Load() == nil {
 		t.Error("shown again, not measuring")
 	}
 	a.navigate("/home")
 	a.windowAway()
 	a.windowBack()
 	timers.advance(memPoll)
-	if a.memPolling {
+	if a.memWatch.Load() != nil {
 		t.Error("measuring on Home")
 	}
 }

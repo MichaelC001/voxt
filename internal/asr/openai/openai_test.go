@@ -122,6 +122,7 @@ func TestErrors(t *testing.T) {
 		{429, "error-429-quota.json", asr.KindQuota, 1, core.ErrBusy},
 		{400, "error-400-model.json", asr.KindConfig, 1, core.ErrInvalid},
 		{413, `{"error":{"message":"Maximum content size limit exceeded"}}`, asr.KindAudio, 1, core.ErrInvalid},
+		{500, `{"error":{"message":"no speech detected"}}`, asr.KindServer, 2, nil},
 		{503, `{"error":{"message":"overloaded"}}`, asr.KindServer, 2, nil},
 		{200, `{"error":{"message":"internal"}}`, asr.KindServer, 2, nil},
 		{200, `{"task":"transcribe"}`, asr.KindProtocol, 1, nil},
@@ -256,5 +257,26 @@ func TestNoSpeech(t *testing.T) {
 	}
 	if res.Text != "" || res.Model != "step-asr" || r.calls != 1 {
 		t.Errorf("result %+v after %d calls", res, r.calls)
+	}
+}
+
+func BenchmarkUploadLoopback(b *testing.B) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if n, err := io.Copy(io.Discard, r.Body); err != nil || n != r.ContentLength {
+			b.Errorf("upload: %d of %d bytes, %v", n, r.ContentLength, err)
+		}
+		io.WriteString(w, `{"text":"ok"}`)
+	}))
+	defer srv.Close()
+	c, err := New(asr.Config{Key: "test", Endpoint: srv.URL + "/v1"})
+	if err != nil {
+		b.Fatal(err)
+	}
+	req := asr.FileRequest{Audio: asr.Silence(30 * time.Second), Format: "pcm", Lang: "en"}
+	b.ReportAllocs()
+	for b.Loop() {
+		if got, err := c.Transcribe(b.Context(), req); err != nil || got.Text != "ok" {
+			b.Fatalf("transcribe: %+v, %v", got, err)
+		}
 	}
 }

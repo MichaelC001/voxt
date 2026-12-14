@@ -2,8 +2,14 @@ package asr
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/binary"
 	"errors"
+	"fmt"
+	"io"
+	"math"
+	"mime/multipart"
+	"net/textproto"
 	"time"
 )
 
@@ -24,28 +30,112 @@ func Silence(d time.Duration) []byte {
 	return make([]byte, n)
 }
 
+const wavHeaderSize = 44
+
 // WAV wraps PCM16 mono at rate Hz (0: SampleRate) in a WAV header.
 func WAV(pcm []byte, rate int) []byte {
+	b := make([]byte, wavHeaderSize+len(pcm))
+	wavHeader(b, len(pcm), rate)
+	copy(b[wavHeaderSize:], pcm)
+	return b
+}
+
+// WriteWAV streams size bytes of PCM16 mono as one WAV.
+func WriteWAV(w io.Writer, pcm io.Reader, size, rate int) error {
+	if uint64(size) > math.MaxUint32-36 {
+		return errors.New("audio too large for WAV")
+	}
+	var header [wavHeaderSize]byte
+	wavHeader(header[:], size, rate)
+	if n, err := w.Write(header[:]); err != nil {
+		return err
+	} else if n != len(header) {
+		return io.ErrShortWrite
+	}
+	_, err := io.CopyN(w, pcm, int64(size))
+	return err
+}
+
+func wavHeader(b []byte, size, rate int) {
 	if rate <= 0 {
 		rate = SampleRate
 	}
+	le := binary.LittleEndian
+	copy(b, "RIFF")
+	le.PutUint32(b[4:], uint32(36+size))
+	copy(b[8:], "WAVEfmt ")
+	le.PutUint32(b[16:], 16)
+	le.PutUint16(b[20:], 1) // PCM
+	le.PutUint16(b[22:], 1) // mono
+	le.PutUint32(b[24:], uint32(rate))
+	le.PutUint32(b[28:], uint32(rate*2))
+	le.PutUint16(b[32:], 2)
+	le.PutUint16(b[34:], 16)
+	copy(b[36:], "data")
+	le.PutUint32(b[40:], uint32(size))
+}
+
+// FileSize counts the WAV header for raw PCM without allocating the file.
+func (r FileRequest) FileSize() int {
+	if r.Format == "pcm" {
+		return wavHeaderSize + len(r.Audio)
+	}
+	return len(r.Audio)
+}
+
+// Multipart builds a replayable upload with fields before or after the file.
+// The body owns its bytes: HTTP may still read them after cancellation.
+func (r FileRequest) Multipart(name, mediaType string, before, after [][2]string) ([]byte, string) {
+	head, tail, ctype := r.MultipartParts(name, mediaType, before, after)
+	return bytes.Join([][]byte{head, r.Audio, tail}, nil), ctype
+}
+
+// MultipartParts builds just the bytes around r.Audio, including the WAV
+// header for raw PCM. A streaming caller must keep r.Audio unchanged until
+// all readers (including HTTP replays) have stopped using it.
+func (r FileRequest) MultipartParts(name, mediaType string, before, after [][2]string) (head, tail []byte, contentType string) {
 	var b bytes.Buffer
-	b.Grow(44 + len(pcm))
-	w := func(v any) { binary.Write(&b, binary.LittleEndian, v) }
-	b.WriteString("RIFF")
-	w(uint32(36 + len(pcm)))
-	b.WriteString("WAVEfmt ")
-	w(uint32(16))
-	w(uint16(1)) // PCM
-	w(uint16(1)) // mono
-	w(uint32(rate))
-	w(uint32(rate * 2))
-	w(uint16(2))
-	w(uint16(16))
-	b.WriteString("data")
-	w(uint32(len(pcm)))
-	b.Write(pcm)
+	w := multipart.NewWriter(&b)
+	fields := func(pairs [][2]string) {
+		for _, f := range pairs {
+			_ = w.WriteField(f[0], f[1])
+		}
+	}
+	// All writes go to a bytes.Buffer and cannot fail.
+	fields(before)
+	h := textproto.MIMEHeader{}
+	h.Set("Content-Disposition", fmt.Sprintf(`form-data; name="file"; filename=%q`, name))
+	h.Set("Content-Type", mediaType)
+	file, _ := w.CreatePart(h)
+	r.writeHeader(file)
+	split := b.Len()
+	fields(after)
+	_ = w.Close()
+	return b.Bytes()[:split:split], b.Bytes()[split:], w.FormDataContentType()
+}
+
+// InlineJSON inserts the file between two parts of a JSON string value.
+// Standard base64 needs no JSON escaping. One encoder spans the WAV header
+// and PCM so padding occurs only at the end, without a copy of the WAV.
+func (r FileRequest) InlineJSON(prefix, suffix string) []byte {
+	var b bytes.Buffer
+	b.Grow(len(prefix) + base64.StdEncoding.EncodedLen(r.FileSize()) + len(suffix))
+	b.WriteString(prefix)
+	enc := base64.NewEncoder(base64.StdEncoding, &b)
+	r.writeHeader(enc)
+	_, _ = enc.Write(r.Audio)
+	_ = enc.Close()
+	b.WriteString(suffix)
 	return b.Bytes()
+}
+
+// Both upload builders write to a bytes.Buffer and cannot fail.
+func (r FileRequest) writeHeader(file io.Writer) {
+	if r.Format == "pcm" {
+		var header [wavHeaderSize]byte
+		wavHeader(header[:], len(r.Audio), r.SampleRate)
+		_, _ = file.Write(header[:])
+	}
 }
 
 // ReadWAV returns the PCM of a 16-bit PCM WAV file and its rate and
@@ -115,9 +205,9 @@ func (r *Rechunk) Add(pcm []byte) [][]byte {
 	r.buf = append(r.buf, pcm...)
 	var out [][]byte
 	for r.Size > 0 && len(r.buf) >= r.Size {
-		f := make([]byte, r.Size)
-		copy(f, r.buf)
-		out = append(out, f)
+		// Transfer each frame to the caller. Limit its capacity so an
+		// append can't overwrite the next frame or the remaining audio.
+		out = append(out, r.buf[:r.Size:r.Size])
 		r.buf = r.buf[r.Size:]
 	}
 	return out

@@ -5,6 +5,7 @@
 // sortformer (sortformer_service.h's API, no transcriptions).
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <stdexcept>
 #include <string>
 
@@ -52,6 +53,16 @@ public:
       throw std::invalid_argument(
           "audio_layout must be reference or voxt_swift");
     }
+    if (auto id = asr_service::TextField(form, "realtime_session")) {
+      std::shared_ptr<qwen3_asr::RealtimeSession> session;
+      {
+        std::lock_guard<std::mutex> lock(session_mutex_);
+        session = latest_.lock();
+      }
+      if (session) {
+        options.windows = session->TakeWindows(*id);
+      }
+    }
     return [this, samples = std::move(samples),
             options = std::move(options)](const std::atomic<bool> &cancel) {
       return transcriber_.Transcribe(samples, options, cancel);
@@ -62,8 +73,11 @@ public:
                    qwen3_asr::TranscriptionWorker &worker) override {
     realtime_sessions_ = [this,
                           &worker](qwen3_asr::RealtimeSession::Sender sender) {
-      return std::make_shared<qwen3_asr::RealtimeSession>(
+      auto session = std::make_shared<qwen3_asr::RealtimeSession>(
           worker, transcriber_, realtime_, std::move(sender));
+      std::lock_guard<std::mutex> lock(session_mutex_);
+      latest_ = session;
+      return session;
     };
     asr_service::AddRealtimeHandler(context, realtime_sessions_);
   }
@@ -71,6 +85,10 @@ public:
 private:
   qwen3_asr::Qwen3ASRTranscriber transcriber_;
   const qwen3_asr::RealtimeSettings realtime_;
+  // An opportunistic handoff, not a session registry. Concurrent or
+  // disconnected sockets can always fall back to a normal full Final.
+  mutable std::mutex session_mutex_;
+  std::weak_ptr<qwen3_asr::RealtimeSession> latest_;
   asr_service::RealtimeFactory realtime_sessions_;
 };
 

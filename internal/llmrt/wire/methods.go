@@ -1,5 +1,7 @@
 package wire
 
+import "github.com/hehehai/VoxtMini/internal/envelope"
+
 // Methods (docs/llm-protocol.md §4). chat is a job: job.cancel stops it,
 // and its notifications name it in "job". The others are control
 // requests.
@@ -197,45 +199,36 @@ type DeltaParams struct {
 	Text string `json:"text"`
 }
 
-// ParamsFor returns a new value of the params type of method, or nil for
-// an unknown method. ResultFor does the same for results.
+// ParamsFor and ResultFor allocate the requested payload for the fakes
+// and fixture tests. Unknown methods and notification results return nil.
 func ParamsFor(method string) any {
 	switch method {
-	case MethodHello:
-		return new(HelloParams)
-	case MethodShutdown, MethodUnload, MethodStatus:
-		return new(Empty)
-	case MethodJobCancel:
-		return new(CancelParams)
-	case MethodLoad:
-		return new(LoadParams)
-	case MethodChat:
-		return new(ChatParams)
 	case MethodChatDelta:
 		return new(DeltaParams)
 	case MethodLog:
 		return new(LogParams)
 	}
-	return nil
+	return requestPayload(method, false)
 }
 
-// ResultFor: see ParamsFor.
-func ResultFor(method string) any {
+func ResultFor(method string) any { return requestPayload(method, true) }
+
+func requestPayload(method string, result bool) any {
 	switch method {
 	case MethodHello:
-		return new(HelloResult)
+		return envelope.Payload[HelloParams, HelloResult](result)
 	case MethodShutdown:
-		return new(Empty)
+		return envelope.Payload[Empty, Empty](result)
 	case MethodJobCancel:
-		return new(CancelResult)
+		return envelope.Payload[CancelParams, CancelResult](result)
 	case MethodLoad:
-		return new(LoadResult)
+		return envelope.Payload[LoadParams, LoadResult](result)
 	case MethodUnload:
-		return new(UnloadResult)
+		return envelope.Payload[Empty, UnloadResult](result)
 	case MethodStatus:
-		return new(StatusResult)
+		return envelope.Payload[Empty, StatusResult](result)
 	case MethodChat:
-		return new(ChatResult)
+		return envelope.Payload[ChatParams, ChatResult](result)
 	}
 	return nil
 }

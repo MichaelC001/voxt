@@ -23,6 +23,7 @@ type Runtime struct {
 	status   Status
 	proc     *proc         // the running process; nil when none
 	starting chan struct{} // closed when the current start ends; nil when none
+	stopping chan struct{} // closed after shutdown clears the process and its status
 	idle     *time.Timer
 	inFlight int // calls between ensure and their end
 	stopped  bool
@@ -77,6 +78,11 @@ func (r *Runtime) Call(ctx context.Context, method string, params any, notify fu
 	return p.call(ctx, method, params, notify)
 }
 
+// ready reports whether new calls may use the process (r.mu held).
+func (r *Runtime) ready() bool {
+	return r.proc != nil && r.status.State == Ready && !r.stopped && r.stopping == nil
+}
+
 // ensure returns a ready process, starting one (or waiting for the one
 // starting), and counts the caller in flight (release ends it).
 func (r *Runtime) ensure(ctx context.Context) (*proc, error) {
@@ -89,16 +95,17 @@ func (r *Runtime) ensure(ctx context.Context) (*proc, error) {
 		case r.mismatch != "":
 			r.mu.Unlock()
 			return nil, fmt.Errorf("%w: %s", ErrUnavailable, r.mismatch)
-		case r.proc != nil && r.status.State == Ready:
+		case r.ready():
 			r.inFlight++
-			if r.idle != nil {
-				r.idle.Stop()
-			}
+			r.cancelIdle()
 			p := r.proc
 			r.mu.Unlock()
 			return p, nil
-		case r.starting != nil:
+		case r.starting != nil || r.stopping != nil:
 			wait := r.starting
+			if wait == nil {
+				wait = r.stopping
+			}
 			r.mu.Unlock()
 			select {
 			case <-wait:
@@ -127,23 +134,33 @@ func (r *Runtime) release() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.inFlight--
-	if r.inFlight > 0 || r.proc == nil {
+	if r.inFlight > 0 || !r.ready() {
 		return
 	}
 	r.armIdle(r.proc)
 }
 
-// armIdle stops p after the idle timeout, from now (r.mu held).
-func (r *Runtime) armIdle(p *proc) {
+// cancelIdle also invalidates a callback already waiting for r.mu.
+func (r *Runtime) cancelIdle() {
 	if r.idle != nil {
 		r.idle.Stop()
 		r.idle = nil
 	}
+}
+
+// armIdle stops p after the idle timeout, from now (r.mu held).
+func (r *Runtime) armIdle(p *proc) {
+	r.cancelIdle()
 	d := r.cfg.IdleTimeout
 	if d < 0 {
 		return
 	}
-	r.idle = time.AfterFunc(d, func() { r.idleStop(p, d) })
+	var timer *time.Timer
+	timer = time.AfterFunc(d, func() {
+		r.mu.Lock() // read timer only after its assignment
+		r.idleStop(p, timer)
+	})
+	r.idle = timer
 }
 
 // IdleTimeout is how long the process stays without a call (< 0: until
@@ -167,22 +184,25 @@ func (r *Runtime) SetIdleTimeout(d time.Duration) {
 		return
 	}
 	r.cfg.IdleTimeout = d
-	if r.proc != nil && r.inFlight == 0 && r.status.State == Ready {
+	if r.ready() && r.inFlight == 0 {
 		r.armIdle(r.proc)
 	}
 }
 
-// idleStop stops p, unused for d, when nothing used it since the timer
-// was armed.
-func (r *Runtime) idleStop(p *proc, d time.Duration) {
-	r.mu.Lock()
-	if r.proc != p || r.inFlight > 0 || p.busy() {
+// idleStop stops p only for the current timer (takes ownership of r.mu).
+func (r *Runtime) idleStop(p *proc, timer *time.Timer) {
+	if r.idle != timer || r.proc != p || !r.unused() {
 		r.mu.Unlock()
 		return
 	}
-	r.mu.Unlock()
-	r.log(core.SeverityInfo, fmt.Sprintf("voxtmini-llm unused for %s: stopping it", d))
-	r.shutdown(p, Stopped, "")
+	d := r.cfg.IdleTimeout
+	r.shutdownLocked(Stopped, "")
+	r.log(core.SeverityInfo, fmt.Sprintf("voxtmini-llm unused for %s: stopped it", d))
+}
+
+// unused is the condition for both idle and memory-pressure stops (r.mu held).
+func (r *Runtime) unused() bool {
+	return r.ready() && r.work == 0 && r.inFlight == 0 && !r.proc.busy()
 }
 
 // start spawns a process and handshakes; on success it is r.proc, Ready.
@@ -198,9 +218,13 @@ func (r *Runtime) start() error {
 	}
 	r.mu.Lock()
 	r.proc = p
-	r.status.State, r.status.PID, r.status.Since, r.status.Err = Starting, p.cmd.Process.Pid, time.Now(), ""
+	r.status.State, r.status.PID, r.status.Since, r.status.Err = Starting, p.PID(), time.Now(), ""
 	r.status.Hello, r.status.Model = nil, nil
 	r.status.Starts++
+	if r.stopped { // Stop during startProc
+		r.shutdownLocked(Stopped, "")
+		return ErrStopped
+	}
 	r.mu.Unlock()
 
 	ctx, cancel := context.WithTimeout(context.Background(), r.cfg.HelloTimeout)
@@ -225,12 +249,17 @@ func (r *Runtime) start() error {
 		if errors.Is(err, context.DeadlineExceeded) {
 			msg = fmt.Sprintf("voxtmini-llm did not answer llm.hello within %s", r.cfg.HelloTimeout)
 		}
-		r.shutdown(p, Failed, msg)
+		r.mu.Lock()
+		if r.stopped || r.stopping != nil || r.status.State == Stopped {
+			r.mu.Unlock()
+			return ErrStopped
+		}
+		r.shutdownLocked(Failed, msg)
 		return fmt.Errorf("%w: %s", ErrUnavailable, msg)
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.proc != p || r.stopped {
+	if r.proc != p || r.stopped || r.stopping != nil {
 		return ErrStopped
 	}
 	r.status.State, r.status.Since, r.status.Hello = Ready, time.Now(), &hello
@@ -248,21 +277,14 @@ func (r *Runtime) fail(msg string) {
 // exited is the end of process p (proc.end).
 func (r *Runtime) exited(p *proc, msg string) {
 	r.mu.Lock()
-	if r.proc != p {
+	if r.proc != p || r.stopping != nil { // shutdown owns an intentional exit
 		r.mu.Unlock()
 		return
 	}
 	r.gone(p)
-	if r.idle != nil {
-		r.idle.Stop()
-	}
+	r.cancelIdle()
 	r.status.PID, r.status.Hello, r.status.Model, r.status.Since = 0, nil, nil, time.Now()
-	if p.intentional.Load() {
-		r.status.State = Stopped
-		r.mu.Unlock()
-		return
-	}
-	if tail := p.tail.String(); tail != "" {
+	if tail := p.Tail.String(); tail != "" {
 		msg += "\n" + tail
 	}
 	r.status.State, r.status.Err = Failed, msg
@@ -270,24 +292,31 @@ func (r *Runtime) exited(p *proc, msg string) {
 	r.log(core.SeverityError, msg)
 }
 
-// shutdown asks p to exit (llm.shutdown), kills it after a grace period,
-// and leaves the runtime in state with msg.
-func (r *Runtime) shutdown(p *proc, state State, msg string) {
-	p.intentional.Store(true)
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	p.call(ctx, wire.MethodShutdown, nil, nil)
-	cancel()
-	p.stdin.Close()
-	select {
-	case <-p.exited:
-	case <-time.After(3 * time.Second):
-		p.kill("did not exit after llm.shutdown")
-		<-p.exited
+// shutdownLocked takes ownership of r.mu. Claim the process before unlocking
+// for I/O: new calls must wait for both the exit and its status update.
+func (r *Runtime) shutdownLocked(state State, msg string) {
+	p := r.proc
+	if p == nil {
+		r.mu.Unlock()
+		return
 	}
+	if done := r.stopping; done != nil {
+		r.mu.Unlock()
+		<-done
+		return
+	}
+	r.stopping = make(chan struct{})
+	r.cancelIdle()
+	r.mu.Unlock()
+	p.Shutdown(p.exited, func(ctx context.Context) {
+		p.call(ctx, wire.MethodShutdown, nil, nil)
+	}, func() { p.kill("did not exit after llm.shutdown") })
 	r.mu.Lock()
 	r.gone(p)
 	r.status.State, r.status.Err, r.status.PID, r.status.Since = state, msg, 0, time.Now()
 	r.status.Hello, r.status.Model = nil, nil
+	close(r.stopping)
+	r.stopping = nil
 	r.mu.Unlock()
 	if msg != "" {
 		r.log(core.SeverityError, msg)
@@ -299,25 +328,14 @@ func (r *Runtime) shutdown(p *proc, state State, msg string) {
 func (r *Runtime) Stop() {
 	r.mu.Lock()
 	r.stopped = true
-	if r.idle != nil {
-		r.idle.Stop()
-	}
-	p := r.proc
-	r.mu.Unlock()
-	if p != nil {
-		r.shutdown(p, Stopped, "")
-	}
+	r.shutdownLocked(Stopped, "")
 }
 
 // Unload stops the process if one runs, freeing its model's memory (a
 // model about to be deleted). The next call starts a new one.
 func (r *Runtime) Unload() {
 	r.mu.Lock()
-	p := r.proc
-	r.mu.Unlock()
-	if p != nil {
-		r.shutdown(p, Stopped, "")
-	}
+	r.shutdownLocked(Stopped, "")
 }
 
 // Load loads m ahead of its first chat (a warm-up).
@@ -337,7 +355,7 @@ func (r *Runtime) Load(ctx context.Context, m wire.Model) (wire.LoadResult, erro
 // returns the zero value (it starts nothing).
 func (r *Runtime) Memory(ctx context.Context) (wire.StatusResult, error) {
 	r.mu.Lock()
-	running := r.proc != nil && r.status.State == Ready
+	running := r.ready()
 	r.mu.Unlock()
 	if !running {
 		return wire.StatusResult{}, nil

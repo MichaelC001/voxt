@@ -115,10 +115,8 @@ type Runtime struct {
 	draining []*server
 	closed   bool
 
-	cacheLimitOnce  sync.Once
-	cacheLimitKnown bool // the binary knows --cache-limit-mb (knowsCacheLimit)
-	tokenOnce       sync.Once
-	tokenKnown      bool // the binary knows --auth-token-fd (knowsToken)
+	flagsOnce, cacheWarning   sync.Once
+	cacheLimitKnown, useToken bool
 }
 
 // NewRuntime is a runtime that starts no server until one is used.
@@ -140,32 +138,22 @@ func NewRuntime(cfg Config) *Runtime {
 	return rt
 }
 
-// cacheLimit reports whether spec's server gets --cache-limit-mb: the
-// binary is asked once, as the app may run an older runtime without it.
-func (rt *Runtime) cacheLimit(spec Spec) bool {
-	if spec.ASR == nil || spec.ASR.CacheMB <= 0 {
-		return false
-	}
-	rt.cacheLimitOnce.Do(func() {
-		rt.cacheLimitKnown = knowsCacheLimit(rt.cfg)
-		if !rt.cacheLimitKnown {
-			rt.logf("warning", "%s does not know --cache-limit-mb (an older runtime): MLX's cache stays unbounded", rt.cfg.Binary)
-		}
-	})
-	return rt.cacheLimitKnown
-}
-
-// auth reports whether the servers get a token: the binary is asked once.
-// An older runtime without --auth-token-fd still runs, unguarded, with a
-// warning (docs/behavior.md 3.5b).
-func (rt *Runtime) auth() bool {
-	rt.tokenOnce.Do(func() {
-		rt.tokenKnown = knowsToken(rt.cfg)
-		if !rt.tokenKnown {
+// launchFlags asks qwen3_asr_server once, even if Silero starts first.
+// All servers share its auth protocol; warn about an unbounded cache only
+// when starting a model that would have used the limit.
+func (rt *Runtime) launchFlags(spec Spec) (cacheLimit, auth bool) {
+	rt.flagsOnce.Do(func() {
+		rt.cacheLimitKnown, rt.useToken = probeFlags(rt.cfg)
+		if !rt.useToken {
 			rt.logf("warning", "%s does not know --auth-token-fd (an older runtime): its servers take requests without a token", rt.cfg.Binary)
 		}
 	})
-	return rt.tokenKnown
+	if !rt.cacheLimitKnown && spec.ASR != nil && spec.ASR.CacheMB > 0 {
+		rt.cacheWarning.Do(func() {
+			rt.logf("warning", "%s does not know --cache-limit-mb (an older runtime): MLX's cache stays unbounded", rt.cfg.Binary)
+		})
+	}
+	return rt.cacheLimitKnown, rt.useToken
 }
 
 // IdleTimeout is how long an unused server stays (< 0: until Close).
@@ -331,6 +319,9 @@ func (rt *Runtime) forget(s *server) {
 // use does not wait for the model's load (a session starting). It is
 // stopped again when idle.
 func (rt *Runtime) Warm(spec Spec, dir string) {
+	if rt.warmReady(spec, dir) {
+		return
+	}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), rt.cfg.StartTimeout+time.Second)
 		defer cancel()
@@ -341,4 +332,29 @@ func (rt *Runtime) Warm(spec Spec, dir string) {
 		}
 		l.release()
 	}()
+}
+
+// warmReady does a zero-length use inline only on an exact idle hit.
+// Like Running, hold both locks so a switch or Close cannot intervene.
+// Leave contention and pending speech model switches to acquire.
+func (rt *Runtime) warmReady(spec Spec, dir string) bool {
+	if !rt.mu.TryLock() {
+		return false
+	}
+	defer rt.mu.Unlock()
+	s := rt.servers[spec.ID+"\x00"+dir]
+	if rt.closed || s == nil || (spec.ASR != nil && len(rt.draining) > 0) || !s.mu.TryLock() {
+		return false
+	}
+	defer s.mu.Unlock()
+	p := s.proc
+	if s.retired || s.start != nil || s.leases != 0 || p == nil || p != s.loaded || p.stopping() || !p.alive() {
+		return false
+	}
+	// Both Busy and Idle are needed to refresh the family's idleSince
+	// and the pressure check, even when no audio follows the warm-up.
+	s.leases++
+	s.report()
+	s.unleaseLocked(p)
+	return true
 }

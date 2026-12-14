@@ -7,6 +7,10 @@ mygo_windows_*.syso
 # this public repository
 /resources/sounds/
 
+# Shared Swift wire package (when built on its own)
+/swift-wire/.build/
+/swift-wire/.swiftpm/
+
 # Swift helper: build output, and the staged copy mygo ships
 /helper/.build/
 /helper/.swiftpm/

@@ -26,39 +26,59 @@ import (
 //go:embed t2s.txt
 var table string
 
-var (
-	once    sync.Once
-	chars   map[rune]string
-	phrases map[string]string
-	starts  map[rune]bool // a phrase's first runes
-	longest int           // the longest phrase, in runes
-)
+// gen.go writes single characters first, then sorted phrases. One lookup
+// finds both the character conversion and the range of possible phrases.
+type dictionary struct {
+	chars   map[rune]character
+	phrases []phrase
+}
 
-// maxPhrase is the longest phrase the tables may have, in runes.
-const maxPhrase = 16
+type character struct {
+	to         rune   // single-character conversion (zero for none)
+	first, end uint16 // slice of phrases starting with this character
+}
 
-func load() {
-	chars = make(map[rune]string, 3300)
-	phrases = make(map[string]string, 600)
-	starts = make(map[rune]bool, 400)
-	for line := range strings.Lines(table) {
-		line = strings.TrimSuffix(line, "\n")
-		if line == "" || line[0] == '#' {
-			continue
-		}
-		k, v, _ := strings.Cut(line, "\t")
-		r, size := utf8.DecodeRuneInString(k)
-		if size == len(k) {
-			chars[r] = v
-			continue
-		}
-		if utf8.RuneCountInString(k) > maxPhrase {
-			continue // gen.go's tables have none; TestIdempotent tells
-		}
-		phrases[k] = v
-		starts[r] = true
-		longest = max(longest, utf8.RuneCountInString(k))
+type phrase struct{ key, value string }
+
+var rules = sync.OnceValue(load)
+
+func load() *dictionary {
+	d := &dictionary{
+		chars:   make(map[rune]character, 3400),
+		phrases: make([]phrase, 0, 540),
 	}
+	for line := range strings.Lines(table) {
+		key, value, ok := strings.Cut(strings.TrimSuffix(line, "\n"), "\t")
+		if !ok || key == "" || key[0] == '#' || value == "" {
+			continue
+		}
+		r, n := utf8.DecodeRuneInString(key)
+		if len(key) == n {
+			to, _ := utf8.DecodeRuneInString(value)
+			d.chars[r] = character{to: to}
+			continue
+		}
+		c := d.chars[r]
+		if c.end == 0 {
+			c.first = uint16(len(d.phrases))
+		}
+		d.phrases = append(d.phrases, phrase{key, value})
+		c.end = uint16(len(d.phrases))
+		d.chars[r] = c
+	}
+	return d
+}
+
+// A longer match sorts after its prefix (陰沈沈 after 陰沈), so the
+// first match reading backwards is always the longest.
+func (d *dictionary) match(text string, c character) phrase {
+	for i := c.end; i > c.first; i-- {
+		p := d.phrases[i-1]
+		if strings.HasPrefix(text, p.key) {
+			return p
+		}
+	}
+	return phrase{}
 }
 
 // Simplify returns text with its Traditional Chinese in Simplified
@@ -66,78 +86,50 @@ func load() {
 // as it is. A text with kana in it is Japanese: it comes back unchanged.
 // Converting twice changes nothing more than once.
 func Simplify(text string) string {
-	once.Do(load)
-	i := first(text)
-	if i < 0 || Japanese(text) {
-		return text
-	}
-	var b strings.Builder
-	b.Grow(len(text))
-	b.WriteString(text[:i])
-	for i < len(text) {
-		r, size := utf8.DecodeRuneInString(text[i:])
-		if starts[r] {
-			if k, v := match(text[i:]); k > 0 {
-				b.WriteString(v)
-				i += k
-				continue
-			}
-		}
-		if v, ok := chars[r]; ok {
-			b.WriteString(v)
-		} else {
-			b.WriteString(text[i : i+size])
-		}
-		i += size
-	}
-	return b.String()
-}
-
-// first is the byte offset of the first conversion that changes text,
-// -1 for none (the text stays as it is). It reads text as Simplify does:
-// a phrase that stays (著名) is passed over whole.
-func first(text string) int {
-	for i := 0; i < len(text); {
-		r, size := utf8.DecodeRuneInString(text[i:])
-		if r < 0x2E80 { // below the CJK blocks: nothing to convert
-			i += size
+	var d *dictionary
+	var out strings.Builder
+	start := 0 // start of the unchanged span, copied only when needed
+	next := 0  // skip to the end of a matched phrase, even one kept as is
+	for i, r := range text {
+		if r < 0x3400 || i < next { // below CJK Extension A or already matched
 			continue
 		}
-		if starts[r] {
-			if k, v := match(text[i:]); k > 0 {
-				if v != text[i:i+k] {
-					return i
-				}
-				i += k
+		if d == nil {
+			d = rules()
+		}
+		c, ok := d.chars[r]
+		if !ok {
+			continue
+		}
+		p := d.match(text[i:], c)
+		if p.key != "" {
+			next = i + len(p.key)
+			if p.key == p.value {
 				continue
 			}
+		} else if c.to == 0 {
+			continue
 		}
-		if _, ok := chars[r]; ok {
-			return i
+		if start == 0 {
+			if Japanese(text) {
+				return text
+			}
+			out.Grow(len(text))
 		}
-		i += size
-	}
-	return -1
-}
-
-// match finds the longest phrase s starts with: its length in bytes
-// and its conversion, 0 for none.
-func match(s string) (int, string) {
-	// The byte offsets after each of the next longest runes.
-	var buf [maxPhrase]int
-	ends := buf[:0]
-	for i, r := range s {
-		if len(ends) == longest {
-			break
-		}
-		ends = append(ends, i+utf8.RuneLen(r))
-	}
-	for n := len(ends); n >= 2; n-- {
-		if v, ok := phrases[s[:ends[n-1]]]; ok {
-			return ends[n-1], v
+		out.WriteString(text[start:i])
+		if p.key == "" {
+			out.WriteRune(c.to)
+			start = i + utf8.RuneLen(r)
+		} else {
+			out.WriteString(p.value)
+			start = next
 		}
 	}
-	return 0, ""
+	if start == 0 {
+		return text
+	}
+	out.WriteString(text[start:])
+	return out.String()
 }
 
 // Japanese reports whether text has kana in it (hiragana, katakana, the

@@ -20,13 +20,13 @@ import (
 type mcpAsk struct {
 	q      mcp.Question
 	answer chan mcp.Answer
-	open   bool
+	open   *ui.Signal[bool] // Owned by this prompt, not the app-wide signal cache.
 }
 
 type mcpPrompter struct{ a *app }
 
 func (p mcpPrompter) Ask(ctx context.Context, q mcp.Question) mcp.Answer {
-	ask := &mcpAsk{q: q, answer: make(chan mcp.Answer, 1), open: true}
+	ask := &mcpAsk{q: q, answer: make(chan mcp.Answer, 1)}
 	p.a.post(func() {
 		p.a.mcpAsks = append(p.a.mcpAsks, ask)
 		if p.a.win != nil {
@@ -48,42 +48,33 @@ func (a *app) dropMCPAsk(ask *mcpAsk) {
 }
 
 func (a *app) answerMCPAsk(ask *mcpAsk, ans mcp.Answer) {
-	cl := ask.q.Client
-	if ask.q.Kind == mcp.AskConnect && ans != mcp.Deny && ans != mcp.Unanswered {
+	cl, kind := ask.q.Client, ask.q.Kind
+	if ans == mcp.AllowAlways || (kind == mcp.AskConnect && ans != mcp.Deny && ans != mcp.Unanswered) {
 		a.updateSettings(func(s *settings.Settings) {
-			s.MCP.Clients = slices.DeleteFunc(s.MCP.Clients, func(c settings.MCPClient) bool { return c.Key == cl.Key })
-			s.MCP.Clients = append(s.MCP.Clients, settings.MCPClient{
+			if kind == mcp.AskConnect {
+				s.MCP.Clients = slices.DeleteFunc(s.MCP.Clients, func(c settings.MCPClient) bool { return c.Key == cl.Key })
+			} else {
+				found := false
+				for i := range s.MCP.Clients {
+					if s.MCP.Clients[i].Key == cl.Key {
+						setMCPGrant(&s.MCP.Clients[i], kind)
+						found = true
+					}
+				}
+				if found {
+					return
+				}
+			}
+			client := settings.MCPClient{
 				Key:     cl.Key,
 				Name:    cl.Name,
 				App:     cl.App,
 				Path:    cl.Path,
 				Team:    cl.Team,
 				Allowed: time.Now(),
-			})
-		})
-	}
-	if ans == mcp.AllowAlways && ask.q.Kind != mcp.AskConnect {
-		kind := ask.q.Kind
-		a.updateSettings(func(s *settings.Settings) {
-			found := false
-			for i := range s.MCP.Clients {
-				if s.MCP.Clients[i].Key == cl.Key {
-					found = true
-					setMCPGrant(&s.MCP.Clients[i], kind)
-				}
 			}
-			if !found {
-				mc := settings.MCPClient{
-					Key:     cl.Key,
-					Name:    cl.Name,
-					App:     cl.App,
-					Path:    cl.Path,
-					Team:    cl.Team,
-					Allowed: time.Now(),
-				}
-				setMCPGrant(&mc, kind)
-				s.MCP.Clients = append(s.MCP.Clients, mc)
-			}
+			setMCPGrant(&client, kind)
+			s.MCP.Clients = append(s.MCP.Clients, client)
 		})
 	}
 	a.dropMCPAsk(ask)
@@ -118,7 +109,10 @@ func (a *app) mcpAskDialog() {
 	k := tok(t)
 	cl := ask.q.Client
 	name := mcpAskName(cl)
-	openSig := bindSig(a, &ask.open)
+	if ask.open == nil {
+		ask.open = ui.NewSignal(true)
+	}
+	openSig := ask.open
 	ui.Effect(func() {
 		if !openSig.Get() && slices.Contains(a.mcpAsks, ask) {
 			a.answerMCPAsk(ask, mcp.Deny)
@@ -126,7 +120,7 @@ func (a *app) mcpAskDialog() {
 	})
 
 	if ask.q.Kind == mcp.AskConnect {
-		dialogFrame("mcp-ask", openSig, i18n.T("Allow “%s” to connect?", name), "", 460, func() {
+		a.dialogFrame("mcp-ask", openSig, i18n.T("Allow “%s” to connect?", name), "", 460, func() {
 			ui.Text(i18n.T("An AI agent in this program asks to use VoxtMini. Data it reads is sent to its own model provider.")).Style(style.TextColor(k.Text2))
 			mcpDetailRow(i18n.T("Program"), cl.Path)
 			if cl.Name != "" {
@@ -150,7 +144,7 @@ func (a *app) mcpAskDialog() {
 	}
 
 	title := mcpActionTitle(ask.q.Kind, name)
-	dialogFrame("mcp-ask", openSig, title, "", 480, func() {
+	a.dialogFrame("mcp-ask", openSig, title, "", 480, func() {
 		if ask.q.Summary != "" {
 			ui.Text(ask.q.Summary).Style(style.FontWeight(500))
 		}

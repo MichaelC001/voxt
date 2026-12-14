@@ -125,8 +125,7 @@ func Analyze(pcm []byte, rate int, p Params) Analysis {
 	for _, e := range levels {
 		d.step(e)
 	}
-	a := Analysis{FloorDB: d.floor, PeakDB: d.peak, Samples: n}
-	a.Segments = append(a.Segments, d.segs...)
+	a := Analysis{Segments: d.segs, FloorDB: d.floor, PeakDB: d.peak, Samples: n}
 	if d.speaking {
 		a.Segments = append(a.Segments, Segment{d.segStart, n})
 	}
@@ -137,7 +136,7 @@ func Analyze(pcm []byte, rate int, p Params) Analysis {
 // initialFloor is the floorPercentile level of the frames that carry a
 // signal, never above init (all digital silence: init).
 func initialFloor(levels []float64, init float64) float64 {
-	var s []float64
+	s := make([]float64, 0, len(levels))
 	for _, e := range levels {
 		if e > digitalSilenceDB {
 			s = append(s, e)
@@ -293,7 +292,7 @@ func LevelDB(pcm []byte) float64 { return frameDB(pcm) }
 // floor is a's; its peak the louder.
 func Merge(a, b Analysis) Analysis {
 	m := Analysis{FloorDB: a.FloorDB, PeakDB: max(a.PeakDB, b.PeakDB), Samples: max(a.Samples, b.Samples)}
-	all := append(slices.Clone(a.Segments), b.Segments...)
+	all := slices.Concat(a.Segments, b.Segments)
 	slices.SortFunc(all, func(x, y Segment) int { return x.Start - y.Start })
 	for _, s := range all {
 		if s.End <= s.Start {

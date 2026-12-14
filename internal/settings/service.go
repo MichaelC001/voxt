@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"math"
 	"reflect"
 	"slices"
 	"strings"
@@ -51,16 +52,13 @@ var _ Service = (*Store)(nil)
 // is replaced by the defaults at the next update: Open returns the Store
 // with defaults and the error, for the log.
 func Open(ctx context.Context, docs Documents, publish func(Changed)) (*Store, error) {
-	s := &Store{docs: docs, publish: publish, cur: Defaults()}
+	s := &Store{docs: docs, publish: publish}
 	data, ok, err := docs.Get(ctx, Key)
-	if err != nil {
-		return s, fmt.Errorf("settings: %w", err)
+	if err == nil && ok {
+		s.cur, err = Migrate(data)
+	} else {
+		s.cur = Defaults()
 	}
-	if !ok {
-		return s, nil
-	}
-	cur, err := Migrate(data)
-	s.cur = cur
 	if err != nil {
 		return s, fmt.Errorf("settings: %w", err)
 	}
@@ -70,8 +68,7 @@ func Open(ctx context.Context, docs Documents, publish func(Changed)) (*Store, e
 // NewMemory returns a Store with the defaults that keeps them in memory,
 // for tests.
 func NewMemory() *Store {
-	s, _ := Open(context.Background(), &memDocs{}, nil)
-	return s
+	return &Store{cur: Defaults()}
 }
 
 // Get returns a copy of the current settings, from memory.
@@ -86,7 +83,9 @@ func (s *Store) Get() Settings {
 // nothing.
 func (s *Store) Update(ctx context.Context, fn func(*Settings)) error {
 	s.update.Lock()
-	old := s.Get()
+	// Updates replace cur, never mutate it. Readers still get their own
+	// copy; keep the old snapshot for comparison and clone for subscribers.
+	old := s.cur
 	next := clone(old)
 	fn(&next)
 	next = normalize(next)
@@ -95,7 +94,7 @@ func (s *Store) Update(ctx context.Context, fn func(*Settings)) error {
 		return nil
 	}
 	data, err := json.MarshalIndent(next, "", "  ")
-	if err == nil {
+	if err == nil && s.docs != nil {
 		err = s.docs.Put(ctx, Key, data)
 	}
 	if err != nil {
@@ -107,9 +106,16 @@ func (s *Store) Update(ctx context.Context, fn func(*Settings)) error {
 	s.mu.Unlock()
 	s.update.Unlock()
 	if s.publish != nil {
-		s.publish(Changed{Old: old, New: clone(next)})
+		s.publish(Changed{Old: clone(old), New: clone(next)})
 	}
 	return nil
+}
+
+func cloneValue[T any](p *T) *T {
+	if p == nil {
+		return nil
+	}
+	return new(*p)
 }
 
 // clone copies s deeply (its slices), so callers never share state.
@@ -121,14 +127,13 @@ func clone(s Settings) Settings {
 	s.Models.Params = cloneParams(s.Models.Params)
 	s.Models.LegacyLLMParams = cloneParams(s.Models.LegacyLLMParams)
 	s.Audio.DeviceNames = maps.Clone(s.Audio.DeviceNames)
-	if p := s.Audio.MuteOutput; p != nil {
-		on := *p
-		s.Audio.MuteOutput = &on
+	s.Audio.MuteOutput = cloneValue(s.Audio.MuteOutput)
+	s.Trigger.AllowURL = cloneValue(s.Trigger.AllowURL)
+	s.Updates.Beta = cloneValue(s.Updates.Beta)
+	s.MCP.Clients = slices.Clone(s.MCP.Clients)
+	for _, f := range s.Features.all() {
+		f.Hotkeys = slices.Clone(f.Hotkeys)
 	}
-	f := &s.Features
-	f.Transcribe.Hotkeys = slices.Clone(f.Transcribe.Hotkeys)
-	f.Translate.Hotkeys = slices.Clone(f.Translate.Hotkeys)
-	f.Rewrite.Hotkeys = slices.Clone(f.Rewrite.Hotkeys)
 	s.AppEnhancement.Browsers = slices.Clone(s.AppEnhancement.Browsers)
 	s.Family.Follow = maps.Clone(s.Family.Follow)
 	s.Family.Conflicts = slices.Clone(s.Family.Conflicts)
@@ -136,6 +141,10 @@ func clone(s Settings) Settings {
 	s.Family.KeysSince = maps.Clone(s.Family.KeysSince)
 	s.Providers = cloneProviders(s.Providers)
 	return s
+}
+
+func (f *Features) all() [3]*Feature {
+	return [3]*Feature{&f.Transcribe.Feature, &f.Translate.Feature, &f.Rewrite.Feature}
 }
 
 // normalize keeps values in their ranges.
@@ -147,7 +156,7 @@ func normalize(s Settings) Settings {
 	}
 	best := 1.0 // snap the scale to the nearest offered one
 	for _, v := range Scales {
-		if abs(v-ap.Scale) < abs(best-ap.Scale) {
+		if math.Abs(v-ap.Scale) < math.Abs(best-ap.Scale) {
 			best = v
 		}
 	}
@@ -156,11 +165,6 @@ func normalize(s Settings) Settings {
 		ap.SidebarWidth = min(max(ap.SidebarWidth, MinSidebarWidth), MaxSidebarWidth)
 	}
 	ap.ClosedSections = uniq(ap.ClosedSections)
-	// One of the menu bar icon and the Dock icon stays on: without both,
-	// VoxtMini could not be found once its window closes.
-	if !s.General.MenuBar && !s.General.ShowInDock {
-		s.General.MenuBar = true
-	}
 	s.General.MainLanguage = strings.TrimSpace(s.General.MainLanguage)
 	s.Features.EndCommand.Word = strings.Join(strings.Fields(s.Features.EndCommand.Word), " ")
 	s.General.OtherLanguages = uniq(s.General.OtherLanguages)
@@ -183,18 +187,15 @@ func normalize(s Settings) Settings {
 	o.Opacity = min(max(o.Opacity, 0.5), 1)
 	o.Radius = min(max(o.Radius, 0), 40)
 	o.Margin = min(max(o.Margin, 0), 400)
-	f := &s.Features
-	for _, hk := range []*[]Hotkey{&f.Transcribe.Hotkeys, &f.Translate.Hotkeys, &f.Rewrite.Hotkeys} {
-		*hk = slices.DeleteFunc(*hk, func(h Hotkey) bool { return strings.TrimSpace(h.Keys) == "" })
-		for i := range *hk {
-			(*hk)[i] = normalizeHotkey((*hk)[i])
-		}
-	}
-	if f.PasteLast.Keys != "" {
-		f.PasteLast = normalizeHotkey(f.PasteLast)
-	}
-	for _, f := range []*Feature{&f.Transcribe.Feature, &f.Translate.Feature, &f.Rewrite.Feature} {
+	for _, f := range s.Features.all() {
 		f.ASR, f.LLM = strings.TrimSpace(f.ASR), strings.TrimSpace(f.LLM)
+		for i, h := range f.Hotkeys {
+			f.Hotkeys[i] = normalizeHotkey(h)
+		}
+		f.Hotkeys = slices.DeleteFunc(f.Hotkeys, func(h Hotkey) bool { return h.Keys == "" })
+	}
+	if s.Features.PasteLast.Keys != "" {
+		s.Features.PasteLast = normalizeHotkey(s.Features.PasteLast)
 	}
 	s.Models = normalizeParams(s.Models)
 	return s
@@ -219,33 +220,4 @@ func uniq(list []string) []string {
 		}
 	}
 	return out
-}
-
-func abs(f float64) float64 {
-	if f < 0 {
-		return -f
-	}
-	return f
-}
-
-type memDocs struct {
-	mu sync.Mutex
-	m  map[string][]byte
-}
-
-func (d *memDocs) Get(_ context.Context, key string) ([]byte, bool, error) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	v, ok := d.m[key]
-	return slices.Clone(v), ok, nil
-}
-
-func (d *memDocs) Put(_ context.Context, key string, doc []byte) error {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if d.m == nil {
-		d.m = map[string][]byte{}
-	}
-	d.m[key] = slices.Clone(doc)
-	return nil
 }

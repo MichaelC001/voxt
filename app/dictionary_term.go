@@ -20,27 +20,49 @@ import (
 	"github.com/hehehai/VoxtMini/internal/uitext"
 )
 
-// termEdit is the term dialog's fields: a new term when id is "".
+// Each term or category draft owns its signals, outside bindSig's
+// persistent cache. Enter and Save both read the same draft.
+type dictEdit struct {
+	name   *ui.Signal[string]
+	saving *ui.Signal[bool]
+	err    string
+}
+
+func newDictEdit(name string) dictEdit {
+	return dictEdit{name: ui.NewSignal(name), saving: ui.NewSignal(false)}
+}
+
+func (e *dictEdit) input(a *app, save func()) *ui.TextInputElement {
+	return ui.TextInput(e.name).OnSubmit(save).OnChange(func() {
+		if e.err != "" {
+			e.err = ""
+			a.bump()
+		}
+	})
+}
+
+func (e *dictEdit) actions(key string, open *ui.Signal[bool], save func()) {
+	ui.Spacer()
+	ui.Button(i18n.T("Cancel")).Key(key + "-cancel").OnClick(func() { open.Set(false) })
+	primaryButton(i18n.T("Save")).Key(key + "-save").Disabled(e.saving).OnClick(save)
+}
+
 type termEdit struct {
-	id            string
-	term, aliases string
-	note          string
-	enabled       bool
-	err           string
-	saving        bool
-	createdAt     time.Time
-	original      string
-	// category and group are the term's ids ("": the default category,
-	// every app).
-	category, group string
+	dictEdit
+	term          store.Term
+	aliases, note *ui.Signal[string]
+	enabled       *ui.Signal[bool]
 }
 
 // openTerm opens the term dialog on term (a new one without an id).
 func (a *app) openTerm(term store.Term) {
-	d := &a.dv
-	d.editOpen = true
-	d.edit = termEdit{id: term.ID, term: term.Term, aliases: strings.Join(term.Aliases, ", "), note: term.Note,
-		enabled: term.Enabled, createdAt: term.CreatedAt, original: term.Term, category: term.Category, group: term.Group}
+	a.dv.edit = &termEdit{
+		dictEdit: newDictEdit(term.Term),
+		term:     term,
+		aliases:  ui.NewSignal(strings.Join(term.Aliases, ", ")),
+		note:     ui.NewSignal(term.Note),
+		enabled:  ui.NewSignal(term.Enabled),
+	}
 	a.bump()
 }
 
@@ -75,47 +97,25 @@ func (a *app) termDialog() {
 	c := ui.Current()
 	t := curTheme(c)
 	d := &a.dv
-	if !d.editOpen {
+	e := d.edit
+	if e == nil {
 		return
 	}
-	e := &d.edit
 	title := i18n.T("Add term")
-	if e.id != "" {
+	if e.term.ID != "" {
 		title = i18n.T("Edit term")
 	}
-	openSig := bindSig(a, &d.editOpen)
-	termSig := bindSig(a, &e.term)
-	aliasesSig := bindSig(a, &e.aliases)
-	noteSig := bindSig(a, &e.note)
-	enabledSig := bindSig(a, &e.enabled)
-	syncFields := func() {
-		e.term = termSig.Peek()
-		e.aliases = aliasesSig.Peek()
-		e.note = noteSig.Peek()
-		e.enabled = enabledSig.Peek()
-	}
-	dialogFrame("term-dlg", openSig, title, "", 460, func() {
+	open := draftDialogOpen(func() { d.edit = nil })
+	save := func() { a.submitTerm(e) }
+	a.dialogFrame("term-dlg", open, title, "", 460, func() {
 		fieldInfo(i18n.T("Term"), "", func() {
-			ui.TextInput(termSig).Placeholder("VoxtMini").OnSubmit(func() {
-				syncFields()
-				a.submitTerm()
-			}).OnChange(func() {
-				e.term = termSig.Peek()
-				if e.err != "" {
-					e.err = ""
-					a.bump()
-				}
-			}).Key("term-term").Label(i18n.T("Term as written")).AutoFocus()
+			e.input(a, save).Placeholder("VoxtMini").Key("term-term").Label(i18n.T("Term as written")).AutoFocus()
 		})
 		fieldInfo(i18n.T("Aliases"), i18n.T("Misrecognitions to replace, separated by commas: Vox Tunew, 沃克斯牛."), func() {
-			ui.TextInput(aliasesSig).Placeholder(i18n.T("Vox Tunew, 沃克斯牛")).OnChange(func() {
-				e.aliases = aliasesSig.Peek()
-			}).Key("term-aliases").Label(i18n.T("Aliases of the term"))
+			ui.TextInput(e.aliases).Placeholder(i18n.T("Vox Tunew, 沃克斯牛")).Key("term-aliases").Label(i18n.T("Aliases of the term"))
 		})
 		fieldInfo(i18n.T("Note"), i18n.T("For you only: it is sent nowhere."), func() {
-			ui.TextArea(noteSig).OnChange(func() {
-				e.note = noteSig.Peek()
-			}).Key("term-note").Label(i18n.T("Note on the term")).Style(s.MinHeight(px(t, 56)))
+			ui.TextArea(e.note).Key("term-note").Label(i18n.T("Note on the term")).Style(s.MinHeight(px(t, 56)))
 		})
 		if len(d.cats) > 0 {
 			var ch choice
@@ -123,7 +123,7 @@ func (a *app) termDialog() {
 			for _, cat := range d.cats {
 				ch.add(cat.ID, cat.Name)
 			}
-			fieldInfo(i18n.T("Category"), "", func() { ch.pick("term-cat", i18n.T("Category of the term"), &e.category) })
+			fieldInfo(i18n.T("Category"), "", func() { ch.pick("term-cat", i18n.T("Category of the term"), &e.term.Category) })
 		}
 		if groups := a.aeRules.Groups; len(groups) > 0 {
 			var ch choice
@@ -132,53 +132,46 @@ func (a *app) termDialog() {
 				ch.add(g.ID, g.Name)
 			}
 			fieldInfo(i18n.T("Used in"), i18n.T("A group's term applies only in that group's apps."), func() {
-				ch.pick("term-group", i18n.T("Where the term is used"), &e.group)
+				ch.pick("term-group", i18n.T("Where the term is used"), &e.term.Group)
 			})
 		}
-		ui.Checkbox(enabledSig, i18n.T("Use this term")).Key("term-enabled").OnChange(func() {
-			e.enabled = enabledSig.Peek()
-		})
+		ui.Checkbox(e.enabled, i18n.T("Use this term")).Key("term-enabled")
 		if e.err != "" {
 			warnLine(e.err)
 		}
 	}, func() {
-		if e.id != "" {
+		if e.term.ID != "" {
 			ghostButton(i18n.T("Delete")).Key("term-del").OnClick(func() {
-				d.editOpen = false
-				openSig.Set(false)
-				a.deleteTerm(store.Term{ID: e.id, Term: e.original})
+				open.Set(false)
+				a.deleteTerm(e.term)
 			})
 		}
-		ui.Spacer()
-		ui.Button(i18n.T("Cancel")).Key("term-cancel").OnClick(func() {
-			d.editOpen = false
-			openSig.Set(false)
-			a.bump()
-		})
-		primaryButton(i18n.T("Save")).Key("term-save").Disabled(e.saving).OnClick(func() {
-			syncFields()
-			a.submitTerm()
-		})
+		e.actions("term", open, save)
 	})
 }
 
 // submitTerm checks and saves the dialog's term.
-func (a *app) submitTerm() {
-	e := &a.dv.edit
-	term := dict.Clean(store.Term{ID: e.id, Term: e.term, Aliases: dict.SplitAliases(e.aliases), Note: e.note, Enabled: e.enabled, CreatedAt: e.createdAt,
-		Category: e.category, Group: e.group})
+func (a *app) submitTerm(e *termEdit) {
+	if e.saving.Peek() {
+		return
+	}
+	term := e.term
+	term.Term = e.name.Peek()
+	term.Aliases = dict.SplitAliases(e.aliases.Peek())
+	term.Note = e.note.Peek()
+	term.Enabled = e.enabled.Peek()
+	term = dict.Clean(term)
 	if err := dict.Check(term); err != nil {
 		e.err = uitext.TermErrorText(err)
 		a.bump()
 		return
 	}
-	e.saving = true
-	a.saveTerm(term, true)
+	e.saving.Set(true)
+	a.saveTerm(term, e)
 }
 
-// saveTerm writes a term (a new id for a new one); fromDialog closes the
-// dialog when it worked, or shows why not.
-func (a *app) saveTerm(term store.Term, fromDialog bool) {
+// saveTerm writes a term from its dialog or the row's switch (e nil).
+func (a *app) saveTerm(term store.Term, e *termEdit) {
 	if term.ID == "" {
 		term.ID = core.NewID(time.Now())
 	}
@@ -186,41 +179,34 @@ func (a *app) saveTerm(term store.Term, fromDialog bool) {
 		term.CreatedAt = time.Now()
 	}
 	term.UpdatedAt = time.Now()
-	repo := a.lib.store.Dictionary()
-	a.async(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		err := repo.Put(ctx, term)
-		a.post(func() {
-			if fromDialog {
-				a.dv.edit.saving = false
-				if err != nil {
-					a.dv.edit.err = uitext.TermErrorText(err)
-					return
-				}
-				a.dv.editOpen = false
-			} else if err != nil {
+	a.writeDict(func(ctx context.Context, repo store.Dictionary) error {
+		return repo.Put(ctx, term)
+	}, func(err error) {
+		if e == nil {
+			if err != nil {
 				a.toast(uitext.TermErrorText(err))
 			}
-			a.loadDict()
-		})
+		} else if err != nil {
+			e.saving.Set(false)
+			e.err = uitext.TermErrorText(err)
+			return
+		} else if a.dv.edit == e {
+			a.dv.edit = nil
+		}
+		a.loadDict()
 	})
 }
 
 // deleteTerm deletes a term.
 func (a *app) deleteTerm(term store.Term) {
-	repo := a.lib.store.Dictionary()
-	a.async(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		err := repo.Delete(ctx, term.ID)
-		a.post(func() {
-			if err != nil && !errors.Is(err, core.ErrNotFound) {
-				a.toast(i18n.T("Could not delete the term: %v", err))
-				return
-			}
-			a.toast(i18n.T("Deleted “%s”", term.Term))
-			a.loadDict()
-		})
+	a.writeDict(func(ctx context.Context, repo store.Dictionary) error {
+		return repo.Delete(ctx, term.ID)
+	}, func(err error) {
+		if err != nil && !errors.Is(err, core.ErrNotFound) {
+			a.toast(i18n.T("Could not delete the term: %v", err))
+			return
+		}
+		a.toast(i18n.T("Deleted “%s”", term.Term))
+		a.loadDict()
 	})
 }

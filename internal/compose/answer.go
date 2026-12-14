@@ -106,72 +106,80 @@ func PartialAnswer(text string) Answer {
 // cut short, decoded as far as it goes ("" when the key has not come).
 func partialField(obj, key string) string {
 	k := `"` + key + `"`
-	i := strings.Index(obj, k)
-	for i >= 0 {
+	for {
+		i := strings.Index(obj, k)
+		if i < 0 {
+			return ""
+		}
 		rest := strings.TrimLeft(obj[i+len(k):], " \t\r\n")
 		if strings.HasPrefix(rest, ":") {
 			rest = strings.TrimLeft(rest[1:], " \t\r\n")
 			if !strings.HasPrefix(rest, `"`) {
 				return ""
 			}
-			return decodePartialString(rest[1:])
+			return decodePartialString(rest[1:], key == "content")
 		}
-		next := strings.Index(obj[i+1:], k)
-		if next < 0 {
-			return ""
-		}
-		i += 1 + next
+		obj = obj[i+1:]
 	}
-	return ""
+}
+
+// literalPrefix stops at a quote, an escape or an unfinished UTF-8 rune.
+func literalPrefix(s string) string {
+	if i := strings.IndexAny(s, `"\`); i >= 0 {
+		return s[:i]
+	}
+	// Only the last rune can be incomplete. Keep malformed bytes as is.
+	for i := len(s) - 1; i >= 0 && len(s)-i < utf8.UTFMax; i-- {
+		if !utf8.FullRuneInString(s[i:]) {
+			return s[:i]
+		}
+	}
+	return s
 }
 
 // decodePartialString decodes a JSON string's body up to its closing
 // quote or the end of s, dropping an escape cut in half.
-func decodePartialString(s string) string {
+func decodePartialString(s string, content bool) string {
 	var b strings.Builder
 	for i := 0; i < len(s); {
-		c := s[i]
-		switch {
-		case c == '"':
-			return b.String()
-		case c != '\\':
-			r, n := utf8.DecodeRuneInString(s[i:])
-			if r == utf8.RuneError && n == 1 && !utf8.FullRuneInString(s[i:]) {
-				return b.String()
+		plain := literalPrefix(s[i:])
+		i += len(plain)
+		if i+1 >= len(s) || s[i] != '\\' {
+			if b.Len() == 0 {
+				return plain
 			}
-			b.WriteString(s[i : i+n])
-			i += n
-			continue
-		}
-		if i+1 >= len(s) {
+			b.WriteString(plain)
 			return b.String()
 		}
+		// Reserve once for escaped content, but not for a short title
+		// whose input also includes the content that follows it.
+		if content && b.Cap() == 0 {
+			b.Grow(len(s))
+		}
+		b.WriteString(plain)
 		switch e := s[i+1]; e {
 		case 'n':
 			b.WriteByte('\n')
 		case 't':
 			b.WriteByte('\t')
-		case 'r':
-		case 'b', 'f':
+		case 'r', 'b', 'f':
 		case 'u':
 			// \uXXXX, or a surrogate pair of two.
+			if i+6 > len(s) {
+				return b.String()
+			}
 			var out string
-			adv := 0
 			if i+12 <= len(s) && s[i+6] == '\\' && s[i+7] == 'u' &&
 				json.Unmarshal([]byte(`"`+s[i:i+12]+`"`), &out) == nil && !strings.ContainsRune(out, utf8.RuneError) {
-				adv = 12
+				i += 12
 			} else {
-				if i+6 > len(s) {
-					return b.String()
-				}
 				out = ""
 				if json.Unmarshal([]byte(`"`+s[i:i+6]+`"`), &out) == nil && strings.ContainsRune(out, utf8.RuneError) && i+12 > len(s) {
 					return b.String() // a pair's second half is still coming
 				}
-				adv = 6
+				i += 6
 			}
 			b.WriteString(out)
-			i += adv
 			continue
 		default:
 			b.WriteByte(e) // \" \\ \/

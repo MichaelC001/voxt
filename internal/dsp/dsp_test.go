@@ -3,6 +3,7 @@ package dsp
 import (
 	"bytes"
 	"math"
+	"reflect"
 	"testing"
 	"time"
 
@@ -335,5 +336,106 @@ func TestTenMinutesFast(t *testing.T) {
 	t.Logf("10 min: file %v, stream %v", file, str)
 	if file > 5*time.Second || str > 5*time.Second {
 		t.Errorf("slow: file %v, stream %v", file, str)
+	}
+}
+
+func BenchmarkProcessFile10Min(b *testing.B) {
+	sample := toPCM(loadSample(b))
+	pcm := bytes.Repeat(sample, sec(600)*2/len(sample)+1)[:sec(600)*2]
+	b.SetBytes(int64(len(pcm)))
+	b.ReportAllocs()
+	for b.Loop() {
+		ProcessFile(pcm, rate, Params{}, vad.Params{})
+	}
+}
+
+func TestProcessFilePrivateBuffer(t *testing.T) {
+	// The low tone registers as speech only before filtering. The louder
+	// second tone exercises the gain.
+	x := append(pad(sine(sec(0.4), 20, -25, 0), 1, 1), sine(sec(0.4), 220, -5, 0)...)
+	original := append(toPCM(x), 0xff)
+	vp := vad.Params{FrameMS: 10}
+	raw := vad.Analyze(original, rate, vp)
+	filtered := vad.Analyze(NewHighPass(rate, 0).Process(original), rate, vp)
+	if len(raw.Segments) != 2 || len(filtered.Segments) != 1 {
+		t.Fatalf("expected a raw-only segment: raw %+v, filtered %+v", raw, filtered)
+	}
+	for _, p := range []Params{{}, {HighPassOff: true}, {LevelOff: true}, {HighPassOff: true, LevelOff: true}} {
+		pcm := bytes.Clone(original)
+		want := ProcessFile(pcm, rate, p, vp)
+		if !bytes.Equal(pcm, original) || len(want.PCM) != len(pcm)-1 || &want.PCM[0] == &pcm[0] {
+			t.Fatalf("%+v: changed input, kept odd byte or reused caller's buffer", p)
+		}
+		got := ProcessFileInPlace(pcm, rate, p, vp)
+		if !bytes.Equal(got.PCM, want.PCM) || &got.PCM[0] != &pcm[0] {
+			t.Errorf("%+v: in-place PCM differs or buffer not reused", p)
+		}
+		if got.Report != want.Report {
+			t.Errorf("%+v: report %+v, want %+v", p, got.Report, want.Report)
+		}
+		an, both := raw, raw
+		if !p.HighPassOff {
+			an, both = filtered, vad.Merge(filtered, raw)
+		}
+		if !reflect.DeepEqual(got.Filtered, an) || !reflect.DeepEqual(got.Analysis, both) {
+			t.Errorf("%+v: filtered %+v, merged %+v; want %+v, %+v", p, got.Filtered, got.Analysis, an, both)
+		}
+	}
+}
+
+// A single stream buffer must match fresh outputs even when the gate
+// opens with a larger pre-roll and the leveler then runs in place.
+func TestProcessInto(t *testing.T) {
+	voice := sine(sec(0.4), 220, -36, 0)
+	loud := sine(sec(0.2), 120, -1, 0)
+	original := toPCM(pad(append(voice, loud...), 0.5, 0.1))
+	for _, tc := range []struct {
+		name     string
+		hp, gate bool
+	}{{"level", false, false}, {"both", true, false}, {"gated", true, true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, refH := NewHighPass(rate, 0), NewHighPass(rate, 0)
+			g, refG := vad.NewGate(rate, vad.Params{}), vad.NewGate(rate, vad.Params{})
+			l, refL := NewLeveler(rate, Params{}, vad.Params{}), NewLeveler(rate, Params{}, vad.Params{})
+			pcm := bytes.Clone(original)
+			var scratch []byte
+			sizes := [...]int{638, 3200, 641, 1, 3200, 512}
+			for i, off := 0, 0; off < len(pcm); i++ {
+				end := min(len(pcm), off+sizes[i%len(sizes)])
+				raw, refRaw := pcm[off:end], original[off:end]
+				off = end
+				prev := scratch
+				got, want := raw, refRaw
+				if tc.hp {
+					want = refH.Process(want)
+					scratch = h.ProcessInto(scratch, raw)
+					got = scratch
+					if !bytes.Equal(got, want) || h.Clipped != refH.Clipped {
+						t.Fatalf("chunk %d: high-pass differs", i)
+					}
+				}
+				if tc.gate {
+					g.Hear(raw)
+					refG.Hear(refRaw)
+					got, want = g.Push(got), refG.Push(want)
+				}
+				if len(want) == 0 && len(got) == 0 {
+					continue
+				}
+				scratch = l.ProcessInto(scratch, got)
+				if !bytes.Equal(scratch, refL.Process(want)) || l.Report() != refL.Report() {
+					t.Fatalf("chunk %d: level or report differs", i)
+				}
+				if n := len(scratch); n > 0 && cap(prev) >= n && &scratch[0] != &prev[:n][0] {
+					t.Fatalf("chunk %d: buffer not reused", i)
+				}
+			}
+			if !bytes.Equal(pcm, original) {
+				t.Fatal("recording changed")
+			}
+			if l.Report().Limited == 0 {
+				t.Fatalf("limiter not exercised: %+v", l.Report())
+			}
+		})
 	}
 }

@@ -139,7 +139,7 @@ func (a *app) modelDeleteDialog() {
 			a.bump()
 		}
 	})
-	modal(openSig, func() {
+	a.modal("model-delete", openSig, func() {
 		m, _ := models.Lookup(id)
 		free := a.modelAskFree
 		if free <= 0 {
@@ -178,7 +178,7 @@ func (a *app) modelSharedDialog() {
 			a.bump()
 		}
 	})
-	modal(openSig, func() {
+	a.modal("model-shared", openSig, func() {
 		name, apps, size := uitext.ModelName(sd.id), uitext.Names(sd.apps), uitext.HumanBytes(sd.bytes)
 		if sd.forAll {
 			ui.Text(i18n.T("Delete \"%s\" for all apps?", name)).Style(s.FontWeight(s.Bold))

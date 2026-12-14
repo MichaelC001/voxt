@@ -339,9 +339,10 @@ func TestSetIdleTimeout(t *testing.T) {
 	if took := time.Since(changed); took < 250*time.Millisecond {
 		t.Errorf("unloaded %v after the change", took)
 	}
-	if n := len(f.records("shutdown")); n != 2 {
-		t.Errorf("%d shutdowns", n)
-	}
+	// The timer removes each process from Running before it writes the
+	// shutdown command. Wait for both children to record it separately
+	// from the deadline check above, so slow I/O cannot mask an early timer.
+	eventually(t, "both idle shutdowns", func() bool { return len(f.records("shutdown")) == 2 })
 
 	use()
 	f.rt.SetIdleTimeout(-1)

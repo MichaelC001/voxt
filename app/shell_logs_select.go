@@ -270,6 +270,7 @@ func (a *app) logsKeys(c *ui.Context, col ui.Element, lines []core.LogEntry) {
 func (a *app) logRowMenu(row ui.Element, e core.LogEntry, lines []core.LogEntry) {
 	c := ui.Current()
 	row.ContextMenu(func(m *ui.Menu) {
+		m.Style(a.popupMotion())
 		s := &a.logSel
 		m.Item(i18n.T("Copy this line")).OnClick(func() {
 			a.copyLogLines(c, []core.LogEntry{e})

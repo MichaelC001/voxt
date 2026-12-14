@@ -79,7 +79,7 @@ con.execute(
 con.commit()
 con.close()
 PY
-  open -g "$APP"
+  open -g --env VOXTMINI_BACKGROUND=1 "$APP"
   for _ in $(seq 50); do
     pgrep -f "$APP/Contents/MacOS/VoxtMini" >/dev/null && break
     sleep 0.2
@@ -119,7 +119,7 @@ con.execute(
 con.commit()
 con.close()
 PY
-    open -g "$APP"
+    open -g --env VOXTMINI_BACKGROUND=1 "$APP"
   fi
 }
 trap restore EXIT

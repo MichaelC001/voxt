@@ -1,35 +1,18 @@
 import VoxtMiniHelperKit
 import Foundation
 
-/// Writes protocol lines to the original stdout, one whole line at a time.
-/// It takes stdout over at startup and points fd 1 at stderr, so stray
-/// prints of system libraries cannot corrupt the stream.
-final class Writer: @unchecked Sendable {
-    private let handle: FileHandle
-    private let lock = NSLock()
-    private let encoder = makeEncoder()
+typealias Writer = LineWriter
 
-    init() {
+extension Writer {
+    /// Reserve the original stdout for protocol lines. After this, stray
+    /// prints from system libraries go to stderr.
+    convenience init() {
         let fd = dup(STDOUT_FILENO)
         dup2(STDERR_FILENO, STDOUT_FILENO)
         setvbuf(stdout, nil, _IONBF, 0)
-        handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        self.init(logPrefix: "helper") { data in try? handle.write(contentsOf: data) }
     }
-
-    private func send<P: Encodable>(_ message: Outgoing<P>) {
-        guard var data = try? encoder.encode(message) else {
-            log("could not encode a \(message.method ?? "response") message")
-            return
-        }
-        data.append(0x0A)
-        lock.lock()
-        defer { lock.unlock() }
-        try? handle.write(contentsOf: data)
-    }
-
-    func result<P: Encodable>(_ id: String, _ value: P) { send(Outgoing.response(id, value)) }
-    func fail(_ id: String, _ error: RPCError) { send(Outgoing<Empty>.failure(id, error)) }
-    func notify<P: Encodable>(_ method: String, _ params: P) { send(Outgoing.notification(method, params)) }
 
     /// A structured log line for the app's logs panel.
     func logLine(_ level: String, _ message: String, job: String? = nil) {
@@ -120,9 +103,7 @@ final class Server: @unchecked Sendable {
     /// exits: the app quit or crashed.
     func serve() {
         let thread = Thread { [self] in
-            while let line = readLine(strippingNewline: true) {
-                let trimmed = line.trimmingCharacters(in: .whitespaces)
-                if trimmed.isEmpty { continue }
+            while let trimmed = Incoming.readNonemptyLine() {
                 let clock = RequestClock()
                 let msg: Incoming
                 do {

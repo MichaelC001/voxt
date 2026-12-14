@@ -53,11 +53,13 @@ func TestAutoRail(t *testing.T) {
 }
 
 func TestStartHidden(t *testing.T) {
-	on := settings.General{MenuBar: true, CloseToTray: true}
-	if startHidden(false, on) || !startHidden(true, on) {
-		t.Error("menu bar and close to tray")
-	}
-	if startHidden(true, settings.General{MenuBar: false, CloseToTray: true}) || startHidden(true, settings.General{MenuBar: true}) {
-		t.Error("a window that would not come back")
+	for _, g := range []settings.General{{}, {MenuBar: true}, {ShowInDock: true}, {MenuBar: true, ShowInDock: true}} {
+		if startHidden(true, g) {
+			t.Errorf("hidden with background running disabled: %+v", g)
+		}
+		g.CloseToTray = true
+		if startHidden(false, g) || !startHidden(true, g) {
+			t.Errorf("should hide only at login: %+v", g)
+		}
 	}
 }

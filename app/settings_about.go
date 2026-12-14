@@ -353,9 +353,7 @@ func (a *app) aboutSettings() {
 		if a.selfChecking {
 			ui.Spinner()
 		}
-		ui.Button(i18n.T("Run the check")).Key("about-check").Disabled(a.selfChecking).OnClick(func() {
-			a.runSelfCheck()
-		})
+		ui.Button(i18n.T("Run the check")).Key("about-check").Disabled(a.selfChecking).OnClick(a.runSelfCheck)
 	})
 	for _, ch := range a.checks {
 		ui.Row().Key("check-"+ch.id).Style(style.Gap(px(t, sp2)), style.Align(style.Start)).Children(func() {
@@ -373,25 +371,16 @@ func (a *app) aboutSettings() {
 	}
 
 	sectionTitle(i18n.T("Report a problem"))
-	settingRow("about-copy", i18n.T("Copy diagnostics"), i18n.T("No text or audio."), func() {
-		ui.Button(i18n.T("Copy")).Key("about-copy").OnClick(func() {
+	buttonRow("about-copy", i18n.T("Copy diagnostics"), i18n.T("No text or audio."), i18n.T("Copy")).
+		OnClick(func() {
 			c.WriteClipboard(a.diagnosticsText())
 			a.toast(i18n.T("Diagnostics copied"))
 		})
-	})
-	settingRow("about-bundle", i18n.T("Save a diagnostic bundle"), i18n.T("Includes the logs and settings."), func() {
-		ui.Button(i18n.T("Save")).Key("about-bundle").OnClick(func() {
+	buttonRow("about-bundle", i18n.T("Save a diagnostic bundle"), i18n.T("Includes the logs and settings."), i18n.T("Save")).
+		OnClick(func() {
 			a.saveBundle(nil)
 		})
-	})
-	settingRow("about-bug", i18n.T("Report a bug"), i18n.T("Opens GitHub with the diagnostics filled in. Nothing is sent until you submit it."), func() {
-		ui.Button(i18n.T("Report")).Key("about-bug").OnClick(func() {
-			u := a.bugReportURL()
-			if a.win == nil {
-				c.OpenURL(u)
-			} else {
-				go mygo.Shell.OpenExternal(u)
-			}
-		})
-	})
+	buttonRow("about-bug", i18n.T("Report a bug"),
+		i18n.T("Opens GitHub with the diagnostics filled in. Nothing is sent until you submit it."), i18n.T("Report")).
+		OnClick(func() { a.openLink(a.bugReportURL()) })
 }

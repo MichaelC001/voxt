@@ -183,15 +183,8 @@ func (a *app) eraseDialog() {
 	if a.resetAsk != "everything" {
 		return
 	}
-	eraseSig := ui.NewSignal(true)
-	ui.Effect(func() {
-		if !eraseSig.Get() && a.resetAsk == "everything" {
-			a.resetAsk = ""
-			a.bump()
-		}
-	})
 	textSig := bindSig(a, &a.resetText)
-	modal(eraseSig, func() {
+	a.resetModal("st-erase-cancel", func() {
 		ui.Text(i18n.T("Erase everything?")).Style(s.FontWeight(s.Bold))
 		ui.Text(i18n.T("This deletes your history and its recordings, your dictionary, your app enhancement rules, the local models no other ActNow app uses, every setting and the logs. It cannot be undone. VoxtMini restarts as on its first day, and the models download again.")).Style(s.Width(px(t, 420)))
 		if kept := keptModelsText(a.eraseKept, a.eraseKeptBytes); kept != "" { // models_delete.go
@@ -201,17 +194,9 @@ func (a *app) eraseDialog() {
 		ui.TextInput(textSig).Placeholder("DELETE").OnChange(func() {
 			a.resetText = textSig.Peek()
 		}).Key("st-erase-text").Style(s.Width(px(t, 200))).Label(i18n.T("Type DELETE to confirm."))
-		ui.Row().Style(s.Gap(px(t, sp2)), s.Justify(s.End)).Children(func() {
-			ui.Button(i18n.T("Cancel")).Key("st-erase-cancel").AutoFocus().OnClick(func() {
-				a.resetAsk = ""
-				eraseSig.Set(false)
-				a.bump()
-			})
-			recordButton(i18n.T("Erase and restart")).Key("st-erase-ok").Disabled(func() bool {
-				return strings.TrimSpace(textSig.Get()) != "DELETE" || a.erasing
-			}).OnClick(func() {
-				a.eraseAll()
-			})
-		})
+	}, func(*ui.Signal[bool]) {
+		recordButton(i18n.T("Erase and restart")).Key("st-erase-ok").Disabled(func() bool {
+			return strings.TrimSpace(textSig.Get()) != "DELETE" || a.erasing
+		}).OnClick(a.eraseAll)
 	})
 }

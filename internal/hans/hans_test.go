@@ -30,6 +30,8 @@ func TestSimplify(t *testing.T) {
 		"":                        "",
 		"Mixed 中文 and English 繁體": "Mixed 中文 and English 繁体",
 		"張・三":                     "张・三",
+		"陰沈沈":                     "阴沉沉",         // longest match, not 陰沈 + 沈
+		"頭髮\xff乾\xe9":             "头发\xff干\xe9", // keep invalid UTF-8 bytes, even after a possible phrase start
 	} {
 		if got := Simplify(in); got != want {
 			t.Errorf("Simplify(%q) = %q, want %q", in, got, want)
@@ -49,6 +51,7 @@ func TestJapaneseUnchanged(t *testing.T) {
 		"アプリの設定画面を開いて、言語を選んでください。",
 		"人々は東京で働いている。",
 		"ｶﾀｶﾅ 東京",
+		"陰沈沈と",
 	} {
 		if !Japanese(s) {
 			t.Errorf("Japanese(%q) = false", s)
@@ -64,34 +67,45 @@ func TestJapaneseUnchanged(t *testing.T) {
 	}
 }
 
-// Idempotent: the values are a fixed point.
+// Check the table layout load relies on and every conversion, including
+// entries an indexing mistake might have dropped. Values are fixed points.
 func TestIdempotent(t *testing.T) {
-	once.Do(load)
-	for k, v := range chars {
-		if again := Simplify(v); again != v {
-			t.Errorf("%c → %s → %s", k, v, again)
+	chars, phrases := 0, 0
+	lastPhrase := ""
+	for line := range strings.Lines(table) {
+		line = strings.TrimSuffix(line, "\n")
+		if line == "" || line[0] == '#' {
+			continue
 		}
-	}
-	for k, v := range phrases {
-		if again := Simplify(v); again != v {
-			t.Errorf("%s → %s → %s", k, v, again)
+		k, v, ok := strings.Cut(line, "\t")
+		if !ok || !utf8.ValidString(line) || k == "" || v == "" || Japanese(k) {
+			t.Fatalf("bad conversion %q", line)
+		}
+		r, size := utf8.DecodeRuneInString(k)
+		if r < 0x3400 {
+			t.Errorf("%s below the CJK blocks: Simplify skips it", k)
+		}
+		if size == len(k) {
+			if phrases != 0 || utf8.RuneCountInString(v) != 1 {
+				t.Errorf("unexpected character entry %q", line)
+			}
+			chars++
+		} else {
+			if k <= lastPhrase {
+				t.Errorf("phrases out of order: %s after %s", k, lastPhrase)
+			}
+			lastPhrase = k
+			phrases++
 		}
 		if got := Simplify(k); got != v {
 			t.Errorf("Simplify(%s) = %s, want %s", k, got, v)
 		}
-	}
-	if len(chars) < 3000 || len(phrases) < 400 {
-		t.Errorf("%d characters, %d phrases", len(chars), len(phrases))
-	}
-	for r := range chars {
-		if r < 0x2E80 {
-			t.Errorf("%U below the CJK blocks: first skips it", r)
+		if again := Simplify(v); again != v {
+			t.Errorf("%s → %s → %s", k, v, again)
 		}
 	}
-	for k := range phrases {
-		if r, _ := utf8.DecodeRuneInString(k); r < 0x2E80 {
-			t.Errorf("%s below the CJK blocks: first skips it", k)
-		}
+	if chars < 3000 || phrases < 400 || phrases > 65535 { // uint16 phrase offsets
+		t.Errorf("%d characters, %d phrases", chars, phrases)
 	}
 }
 

@@ -15,6 +15,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -48,9 +49,7 @@ type Ring struct {
 
 	mu    sync.Mutex
 	lines []core.LogEntry // ring buffer
-	next  int             // index of the slot to write
-	full  bool
-	seq   uint64 // the last line's Seq
+	seq   uint64          // the last line's Seq
 
 	queue   chan core.LogEntry // to the file writer
 	dropped int                // lines the file writer missed (queue full)
@@ -99,13 +98,10 @@ func (r *Ring) Append(e core.LogEntry) {
 	// or a diagnostic bundle (family spec §13, audit S5/S10).
 	e.Message = redact.Text(strings.TrimRight(e.Message, "\r\n"))
 	r.mu.Lock()
+	slot := r.seq % uint64(len(r.lines))
 	r.seq++
 	e.Seq = r.seq
-	r.lines[r.next] = e
-	r.next = (r.next + 1) % len(r.lines)
-	if r.next == 0 {
-		r.full = true
-	}
+	r.lines[slot] = e
 	if r.queue != nil {
 		select {
 		case r.queue <- e:
@@ -123,21 +119,29 @@ func (r *Ring) Append(e core.LogEntry) {
 func (r *Ring) Tail(n int, source string) []core.LogEntry {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	count := r.next
-	if r.full {
-		count = len(r.lines)
+	size := len(r.lines)
+	count := int(min(r.seq, uint64(size)))
+	n = min(n, count)
+	if n <= 0 {
+		return nil
+	}
+	next := int(r.seq % uint64(size))
+	if source == "" {
+		// A wrapped ring consists of at most two runs, both in time order.
+		start := (next + size - n) % size
+		out := make([]core.LogEntry, n)
+		copied := copy(out, r.lines[start:])
+		copy(out[copied:], r.lines[:next])
+		return out
 	}
 	var out []core.LogEntry
 	for i := 1; i <= count && len(out) < n; i++ {
-		e := r.lines[(r.next-i+len(r.lines))%len(r.lines)]
+		e := r.lines[(next-i+size)%size]
 		if Matches(e.Source, source) {
 			out = append(out, e)
 		}
 	}
-	// Newest first so far: reverse.
-	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
-		out[i], out[j] = out[j], out[i]
-	}
+	slices.Reverse(out)
 	return out
 }
 

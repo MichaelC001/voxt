@@ -399,6 +399,9 @@ func TestPartialAnswer(t *testing.T) {
 		"```":                            {},
 		"```json\n{\"title\":\"T\",\"co": {Title: "T"},
 		`{"content":"a\`:                 {Content: "a"},
+		`{"title":"A` + "\xf0\x9f\x9a":   {Title: "A"},
+		`{"content":"a\tb` + "\xe4\xbd":  {Content: "a\tb"},
+		`{"content":"a` + "\xe4\xff\xe4": {Content: "a\xe4\xff"},
 		`{"content": "x", "title": "`:    {Content: "x"},
 	} {
 		if got := PartialAnswer(text); got != want {

@@ -62,16 +62,17 @@ func px(t *ui.Theme, n float32) float32 { return n * t.FontSize / baseFontSize }
 
 // shellState is the shell's view state and the services it owns.
 type shellState struct {
-	router *ui.Router
+	router         *ui.Router
+	fades          pageFades
+	animateInTests bool // allow tests of motion to advance the window clock
 	// nav is the sidebar's choice; navShown the router path it was last
 	// synced from (see syncNav).
 	nav, navShown string
 	lastSettings  string // settings section shown last
 	// The settings dialog (0.3): open, and the router of its sections
 	// ("/general"), which navigate drives from "/settings/…" paths.
-	settingsOpen   bool
-	setRouter      *ui.Router
-	settingsScroll map[string]*ui.ScrollState
+	settingsOpen bool
+	setRouter    *ui.Router
 	// widthCuts are the page widths the shell's body asked of pageFits.
 	widthCuts []float32
 	// scrolls keep where the pages' scroll containers are (scrollOf).
@@ -91,6 +92,7 @@ type shellState struct {
 
 	version string // the app's, beside Settings in the sidebar; "" in tests
 
+	dialogs      map[string]*dialogMotion
 	paletteOpen  bool
 	paletteQuery string
 	paletteSel   int
@@ -118,7 +120,6 @@ func newShellState() shellState {
 		setRouter:    ui.NewRouter("/general"),
 		lastSettings: "general",
 		logsHeight:   220,
-		prefs:        settings.Defaults(),
 	}
 }
 
@@ -128,11 +129,10 @@ const logsRedraw = 100 * time.Millisecond
 
 // openShell wires the shell to the library: its bus, the settings it
 // keeps in the database, and the notification centre, which keeps info
-// and warnings there too (document "notifications"). Logs stay in memory
-// until main's wiring (connectShell) adds the files.
-func (a *app) openShell(lib *library) {
+// and warnings there too (document "notifications").
+func (a *app) openShell(lib *library, logDir string) {
 	a.bus = lib.bus
-	a.router.Transition = ui.PageFade
+	a.router.Transition, a.setRouter.Transition = ui.PageNone, ui.PageNone // shell_motion.go
 	a.settings = lib.settings
 	a.prefs = lib.settings.Get()
 	notes, err := notify.Open(context.Background(), lib.store.Documents(), a.bus)
@@ -141,8 +141,8 @@ func (a *app) openShell(lib *library) {
 	}
 	a.notes = notes
 	a.notices, _ = notes.List(context.Background())
-	a.logs = logs.New(logs.Options{Bus: a.bus})
-	a.loadSettingsForm()
+	a.logDir = logDir // Settings → Storage, Diagnostics
+	a.logs = logs.New(logs.Options{Dir: logDir, Bus: a.bus})
 
 	core.On(a.bus, func(ev core.NotificationPosted) {
 		a.post(func() { a.noticePosted(ev.Notification) })
@@ -167,14 +167,9 @@ func (a *app) openShell(lib *library) {
 	a.applyLocale()
 }
 
-// connectShell adds what only the real app has: log files in logDir (the
-// Go log package writes there too), the app's version, the system
-// language and deep links. main calls it before App.Run.
-func (a *app) connectShell(logDir string, crash *crashlog.Run) {
-	a.logDir = logDir // Settings → Storage, Diagnostics
-	if logDir != "" {
-		a.logs.Close()
-		a.logs = logs.New(logs.Options{Dir: logDir, Bus: a.bus})
+// connectShell routes Go's log lines and deep links to the app before App.Run.
+func (a *app) connectShell(crash *crashlog.Run) {
+	if a.logDir != "" {
 		log.SetOutput(io.MultiWriter(consoleOut(crash), a.logs.Writer("app"))) // crash_report.go
 	}
 	mygo.App.OnOpenURL(func(u string) { a.post(func() { a.openURL(u) }) })
@@ -228,15 +223,14 @@ func section(path string) string {
 	return path
 }
 
-// openWindow opens the main window; it runs in App.WhenReady. Opened
-// at login, with the menu bar icon and "Keep running when the window
-// closes" on, VoxtMini starts in the menu bar: the window waits hidden.
+// openWindow opens the main window; it runs in App.WhenReady.
 func (a *app) openWindow() {
 	a.version = mygo.App.Version()
 	a.systemLocale = systemLanguage() // settings_locale.go
 	a.hasMenu = true
-	a.applyLocale() // the system's language, unless the settings name one
-	a.buildMenu()
+	a.applyLocale() // also builds the native menu for the first time
+	atLogin := mygo.App.WasOpenedAtLogin()
+	a.winAway = startHidden(atLogin, a.prefs.General)
 	a.win = mygo.NewWindow(mygo.WindowOptions{
 		Title:          "VoxtMini",
 		Width:          windowWidth,
@@ -247,21 +241,25 @@ func (a *app) openWindow() {
 		TitleBarStyle:  mygo.TitleBarHiddenInset,
 		TitleBarHeight: titleBarHeight,
 		Content:        ui.View(a.view),
-		Hidden:         startHidden(mygo.App.WasOpenedAtLogin(), a.prefs.General),
+		Hidden:         a.winAway,
 	})
+	if !atLogin {
+		focusOnLaunch() // dock.go: an agent bundle starts inactive
+	}
 	a.maybeOnboard()    // onboarding.go: the setup guide, on the first start
 	a.syncOpenAtLogin() // shell_settings.go
 }
 
-// startHidden says whether the window waits hidden at start: opened at
-// login, when VoxtMini stays in the menu bar or the Dock.
+// At login, start as if the user had closed the window. An explicit
+// launch always shows it, even when both icons are off.
 func startHidden(atLogin bool, g settings.General) bool {
-	return atLogin && (g.MenuBar || g.ShowInDock) && g.CloseToTray
+	return atLogin && g.CloseToTray
 }
 
 func (a *app) view() {
 	c := ui.Current()
 	a.uiCtx = c
+	a.fades.mount()
 	a.shortcuts()
 	a.toastsView()  // registered once on the window; renders above dialogs
 	a.minuteTicks() // live.go: the history's relative times
@@ -304,11 +302,11 @@ func (a *app) view() {
 	ui.DynamicOn(func() frameKey {
 		_ = a.rev.Get()
 		return frameKey{layout: layout.Get(), rail: a.railMode(), theme: c.Theme(), locale: i18n.Locale()}
-	}, func(frameKey) {
+	}, func(frame frameKey) {
 		a.building(c, func() {
 			t := c.Theme()
 			ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Stretch)).Children(func() {
-				a.sidebarFrame(func() { // shell_nav.go: the sidebar or the icon rail
+				a.sidebarFrame(frame.layout, func() { // shell_nav.go: the sidebar or the icon rail
 					ui.Dynamic(func() {
 						_ = a.rev.Get()
 						_ = a.router.Path()
@@ -354,7 +352,7 @@ func (a *app) building(c *ui.Context, fn func()) {
 	was := a.inView
 	a.inView = true
 	defer func() { a.inView = was }()
-	if a.win == nil || a.prefs.Appearance.ReduceMotion {
+	if a.win == nil && !a.animateInTests || a.prefs.Appearance.ReduceMotion {
 		c.DisableAnimations()
 	}
 	fn()
@@ -520,11 +518,12 @@ func (a *app) shellLayout(c *ui.Context) shellLayout {
 // window is made anew as the answer changes (shellLayout), not at every
 // step of a resize.
 func (a *app) pageFits(need float32) bool {
-	c := ui.Current()
 	if !slices.Contains(a.widthCuts, need) {
 		a.widthCuts = append(a.widthCuts, need)
 	}
-	return a.pageWidthAt(c.Theme(), c.Size().Peek().Width) >= need
+	// The frame follows the cut through shellLayout. Sample the current
+	// width here too: a new cut isn't in the frame's memo yet.
+	return ui.Untrack(a.pageWidth) >= need
 }
 
 // onRev makes fn's elements, and makes them anew on a.rev (a part of the

@@ -1,62 +1,112 @@
 package main
 
-// The Dock icon (Settings → General → Show icon in Dock, off by default),
-// as Voxt's AppBehaviorController: on, VoxtMini is a regular app, always
-// in the Dock; off, it is regular only while the main window shows (in the
-// Dock and in ⌘Tab, with its menus), and an accessory, in the menu bar
-// only, once the window is closed into the menu bar or hidden. At least
-// one of the menu bar icon and the Dock icon stays on (settings.normalize).
-// Clicking the Dock icon shows the main window (connectWindowLife,
-// tray.go).
+// The Dock and ⌘Tab follow Show icon in Dock, not the main window or
+// the menu bar icon. As in Act, the bundle starts as an agent app
+// (LSUIElement): no temporary Dock icon, and LaunchServices won't turn
+// a running accessory back into a regular app when the user reopens it.
 
-import "github.com/egoist/mygo"
+import (
+	"os"
+	"time"
 
-// dockPolicy is the activation policy for the setting and the main
-// window (Voxt's resolvedActivationPolicy).
-func dockPolicy(showInDock, windowShown bool) mygo.ActivationPolicy {
-	if showInDock || windowShown {
-		return mygo.ActivationPolicyRegular
-	}
-	return mygo.ActivationPolicyAccessory
-}
+	"github.com/egoist/mygo"
+	"github.com/hehehai/VoxtMini/internal/ctlbridge"
+)
 
-// startDock sets the policy the app starts with; main calls it before
-// App.Run, before there is a window: an accessory, unless the setting
-// wants the Dock. openWindow then applies the window's (applyDock), so
-// a VoxtMini opened at login into the menu bar never shows in the Dock.
+// startDock sets the initial policy before App.Run.
 func (a *app) startDock() {
-	a.policy = dockPolicy(a.prefs.General.ShowInDock, false)
-	mygo.App.SetActivationPolicy(a.policy)
+	a.setPolicy = a.setDockPolicy
+	a.applyDock()
 }
 
-// watchDock follows the main window: shown, VoxtMini comes into the Dock;
-// hidden (closed into the menu bar), it leaves it, as the setting says.
-func (a *app) watchDock() {
-	if a.win == nil {
+// Finder and Spotlight launch an agent app inactive. Bring its window
+// forward, but leave login items (openWindow), URL triggers and the
+// command line bridge in the background.
+func focusOnLaunch() {
+	if os.Getppid() == 1 && os.Getenv(ctlbridge.BackgroundEnv) != "1" && !mygo.App.WasLaunchedToOpen() && !mygo.App.IsActive() {
+		mygo.App.Focus()
+	}
+}
+
+func (a *app) applyDock() {
+	p := mygo.ActivationPolicyAccessory
+	if a.prefs.General.ShowInDock {
+		p = mygo.ActivationPolicyRegular
+	}
+	if p == a.policy {
 		return
 	}
-	a.win.OnShow(func() { a.post(a.applyDock) })
-	a.win.OnHide(func() { a.post(a.applyDock) })
-	a.applyDock()
-	a.win.OnShow(func() { a.post(a.windowBack) })
-	a.win.OnHide(func() { a.post(a.windowAway) })
+	a.policy = p
+	if a.setPolicy != nil {
+		a.setPolicy(p)
+	}
 }
 
-// windowAway runs when the main window hides (closed into the menu bar):
-// what only a shown page needs stops or goes. Its memTick stops itself.
+// Switching to accessory can hide windows and take focus from Settings.
+// Restore the visible windows and the keyboard, not the recording panels.
+func (a *app) setDockPolicy(p mygo.ActivationPolicy) {
+	a.dockChange++
+	if a.win == nil || p == mygo.ActivationPolicyRegular {
+		mygo.App.SetActivationPolicy(p)
+		return
+	}
+	var shown []*mygo.Window
+	var key *mygo.Window
+	for _, w := range mygo.Windows() {
+		if w.IsPanel() || !w.IsVisible() || w.IsMinimized() {
+			continue
+		}
+		shown = append(shown, w)
+		if w.IsFocused() {
+			key = w
+		}
+	}
+	mygo.App.SetActivationPolicy(p)
+	if len(shown) == 0 {
+		return
+	}
+	change := a.dockChange
+	restore := func() {
+		if a.quitting || change != a.dockChange {
+			return
+		}
+		mygo.App.Show()
+		for _, w := range shown {
+			if !w.IsDestroyed() && !w.IsMinimized() {
+				w.Show()
+			}
+		}
+		if key != nil && !key.IsDestroyed() && !key.IsMinimized() {
+			key.Focus()
+		}
+	}
+	restore()
+	// AppKit may hide the windows after setActivationPolicy returns.
+	time.AfterFunc(300*time.Millisecond, func() {
+		a.dispatch(func() {
+			if mygo.App.IsHidden() || !a.win.IsVisible() {
+				restore()
+			}
+		})
+	})
+}
+
+// windowAway runs when the main window hides:
+// what only a shown page needs stops or goes.
 func (a *app) windowAway() {
 	a.winAway = true
+	a.memWatch.Store(nil)
 	a.logsOnScreen.Store(false) // shell.go: new lines redraw nothing
 	a.dropIcons()               // appicons.go
 	a.bump()
 }
 
 // windowBack runs when the main window shows again: the Local models
-// page measures again (memTick stopped while hidden); the post itself
+// page measures again; the post itself
 // redraws, with the lines that came meanwhile.
 func (a *app) windowBack() {
 	a.winAway = false
-	if a.currentPage() == modelsPath[1:] && !a.memPolling {
+	if a.currentPage() == modelsPath[1:] {
 		a.modelsShown() // models_memory.go
 	}
 	a.bump()
@@ -68,21 +118,4 @@ func (a *app) windowShown() bool {
 		return a.winShown()
 	}
 	return a.win != nil && a.win.IsVisible()
-}
-
-// applyDock sets the policy for the setting and the window, when it
-// changed. Becoming regular, MyGo activates the app.
-func (a *app) applyDock() {
-	p := dockPolicy(a.prefs.General.ShowInDock, a.windowShown())
-	if p == a.policy {
-		return
-	}
-	a.policy = p
-	if a.setPolicy != nil { // tests
-		a.setPolicy(p)
-		return
-	}
-	if a.hasMenu {
-		mygo.App.SetActivationPolicy(p)
-	}
 }

@@ -22,8 +22,8 @@ deliver helper/proto
 dict store
 dsp vad
 helper core
-helper logs
 helper helper/proto
+helper/proto envelope
 helper/helpertest helper/proto
 helper/helpertest/cmd/fakehelper helper/helpertest
 hotkey helper/proto
@@ -36,9 +36,9 @@ llmrt lang
 llmrt llm
 llmrt llmrt/wire
 llmrt local
-llmrt logs
 llmrt macx
 llmrt/llmrttest llmrt/wire
+llmrt/wire envelope
 local asr
 local llm
 local vad
@@ -117,6 +117,7 @@ uitext providers
 helper procio
 llmrt procio
 procio core
+procio logs
 omni knobs
 llmrt knobs
 apple knobs

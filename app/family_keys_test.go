@@ -67,10 +67,16 @@ func TestFamilyKeyUse(t *testing.T) {
 	if !cs.Using("deepseek") || !has(tt, "Uses the key from Auralink (sk-…a1b2).") {
 		t.Fatalf("not used: %q", firstTexts(tt))
 	}
+	click(t, tt, "Cancel")
+	if cs.Using("deepseek") || a.rmDlg.preset != nil {
+		t.Fatal("Cancel kept the shared key or draft")
+	}
+	a.openProviderDialog(providers.LLM, "deepseek")
+	click(t, tt, "Use this key")
 	click(t, tt, "Save")
 	frames(tt)
 	p, _ := providers.Setup(a.lib.settings.Get(), providers.LLM, "deepseek")
-	if a.rmDlg.open || p.CredentialRef != "actnow:vendor.deepseek" || ring.keys["llm.deepseek"] != "" {
+	if a.rmDlg.preset != nil || p.CredentialRef != "actnow:vendor.deepseek" || ring.keys["llm.deepseek"] != "" {
 		t.Fatalf("saved %+v, own %v, err %q", p, ring.keys, a.rmDlg.err)
 	}
 	if k, _ := a.rkeys.Get("llm.deepseek"); k != "sk-auralink-a1b2" || !a.hasKey("llm.deepseek") {

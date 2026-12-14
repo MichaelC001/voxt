@@ -6,14 +6,9 @@
 package openai
 
 import (
-	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
-	"fmt"
-	"io"
-	"mime/multipart"
-	"net/http"
-	"net/textproto"
 	"strings"
 	"time"
 
@@ -40,11 +35,9 @@ const maxPrompt = 800
 
 // Client is a configured transcriber. Goroutine-safe.
 type Client struct {
-	endpoint string
-	model    string
-	key      string
-	prompt   string
-	http     *http.Client
+	transport *asr.FileTransport
+	model     string
+	prompt    string
 	// Sleep waits before a retry (tests replace it).
 	Sleep func(time.Duration)
 }
@@ -55,23 +48,12 @@ var _ asr.FileTranscriber = (*Client)(nil)
 // transcription URL or an API root ending in /v1 (…/audio/transcriptions
 // is added); it must be https (http only on loopback).
 func New(cfg asr.Config) (*Client, error) {
-	key := strings.TrimSpace(cfg.Key)
-	if key == "" {
-		return nil, asr.Errorf(ID, asr.KindConfig, "no API key")
-	}
-	ep := Endpoint(cfg.Endpoint)
-	if _, err := asr.CheckEndpoint(ID, ep, "https"); err != nil {
+	model := cmp.Or(strings.TrimSpace(cfg.Model), DefaultModel)
+	transport, err := cfg.FileTransport(ID, Endpoint(cfg.Endpoint))
+	if err != nil {
 		return nil, err
 	}
-	model := strings.TrimSpace(cfg.Model)
-	if model == "" {
-		model = DefaultModel
-	}
-	client := cfg.HTTPClient
-	if client == nil {
-		client = asr.NewHTTPClient(cfg.Proxy, 60*time.Second)
-	}
-	return &Client{endpoint: ep, model: model, key: key, prompt: strings.TrimSpace(cfg.Prompt), http: client, Sleep: time.Sleep}, nil
+	return &Client{transport: transport, model: model, prompt: strings.TrimSpace(cfg.Prompt), Sleep: time.Sleep}, nil
 }
 
 // Endpoint is the transcription URL for what the user typed: "" is
@@ -104,30 +86,28 @@ func (c *Client) Model() string { return c.model }
 // Transcribe uploads req's audio. Network failures, 5xx and rate limits
 // are retried once.
 func (c *Client) Transcribe(ctx context.Context, req asr.FileRequest) (asr.Result, error) {
-	audio, name := req.Audio, "audio.wav"
-	switch req.Format {
-	case "", "wav":
-	case "pcm":
-		audio = asr.WAV(req.Audio, req.SampleRate)
-	default:
+	if size := req.FileSize(); size > MaxBytes {
+		return asr.Result{}, asr.Errorf(ID, asr.KindAudio, "the recording is %d MB, over the 25 MB limit", size>>20)
+	}
+	name := "audio.wav"
+	if req.Format != "" && req.Format != "pcm" {
 		name = "audio." + req.Format
 	}
-	if len(audio) > MaxBytes {
-		return asr.Result{}, asr.Errorf(ID, asr.KindAudio, "the recording is %d MB, over the 25 MB limit", len(audio)>>20)
+	// File first, then model, response_format, language and prompt.
+	fields := [][2]string{{"model", c.model}, {"response_format", "json"}}
+	if lang := isoLanguage(req.Lang); lang != "" {
+		fields = append(fields, [2]string{"language", lang})
 	}
-	body, ctype, err := c.form(audio, name, req)
-	if err != nil {
-		return asr.Result{}, &asr.Error{Kind: asr.KindProtocol, Provider: ID, Detail: "multipart", Err: err}
+	p := Prompt(cmp.Or(strings.TrimSpace(req.Prompt), c.prompt), req.Hints)
+	if p != "" && !strings.Contains(c.model, "diarize") {
+		fields = append(fields, [2]string{"prompt", p})
 	}
+	body, ctype := req.Multipart(name, mimeType(name), nil, fields)
 	start := time.Now()
-	var res asr.Result
-	for attempt := 1; ; attempt++ {
-		res, err = c.post(ctx, body, ctype)
-		e, _ := err.(*asr.Error)
-		if err == nil || attempt >= 2 || e == nil || !e.Retryable || ctx.Err() != nil {
-			break
-		}
+	res, err := c.post(ctx, body, ctype)
+	if e, ok := err.(*asr.Error); ok && e.Retryable && ctx.Err() == nil {
 		c.Sleep(700 * time.Millisecond)
+		res, err = c.post(ctx, body, ctype)
 	}
 	if err != nil {
 		return asr.Result{}, err
@@ -137,71 +117,25 @@ func (c *Client) Transcribe(ctx context.Context, req asr.FileRequest) (asr.Resul
 	return res, nil
 }
 
-// form builds the multipart body: file, model, response_format, then
-// language and prompt when there are any.
-func (c *Client) form(audio []byte, name string, req asr.FileRequest) ([]byte, string, error) {
-	var b bytes.Buffer
-	w := multipart.NewWriter(&b)
-	h := textproto.MIMEHeader{}
-	h.Set("Content-Disposition", fmt.Sprintf(`form-data; name="file"; filename=%q`, name))
-	h.Set("Content-Type", mimeType(name))
-	fw, err := w.CreatePart(h)
-	if err != nil {
-		return nil, "", err
-	}
-	fw.Write(audio)
-	fields := [][2]string{{"model", c.model}, {"response_format", "json"}}
-	if lang := isoLanguage(req.Lang); lang != "" {
-		fields = append(fields, [2]string{"language", lang})
-	}
-	if p := Prompt(firstNonEmpty(req.Prompt, c.prompt), req.Hints); p != "" && !strings.Contains(c.model, "diarize") {
-		fields = append(fields, [2]string{"prompt", p})
-	}
-	for _, f := range fields {
-		if err := w.WriteField(f[0], f[1]); err != nil {
-			return nil, "", err
-		}
-	}
-	if err := w.Close(); err != nil {
-		return nil, "", err
-	}
-	return b.Bytes(), w.FormDataContentType(), nil
-}
-
 func (c *Client) post(ctx context.Context, body []byte, ctype string) (asr.Result, error) {
-	if _, ok := ctx.Deadline(); !ok {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, 120*time.Second)
-		defer cancel()
-	}
-	hr, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint, bytes.NewReader(body))
+	ctx, cancel := asr.FileContext(ctx)
+	defer cancel()
+	resp, err := c.transport.Post(ctx, body, map[string]string{
+		"Content-Type":  ctype,
+		"Accept":        "application/json, text/plain",
+		"Authorization": "Bearer " + c.transport.Key,
+	})
 	if err != nil {
-		return asr.Result{}, &asr.Error{Kind: asr.KindConfig, Provider: ID, Detail: "bad endpoint", Err: err}
-	}
-	hr.Header.Set("Content-Type", ctype)
-	hr.Header.Set("Accept", "application/json, text/plain")
-	hr.Header.Set("Authorization", "Bearer "+c.key)
-	hr.Header.Set("User-Agent", "VoxtMini")
-	resp, err := c.http.Do(hr)
-	if err != nil {
-		return asr.Result{}, asr.NetError(ctx, ID, err)
-	}
-	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
-	if err != nil {
-		return asr.Result{}, asr.NetError(ctx, ID, err)
+		return asr.Result{}, err
 	}
 	if resp.StatusCode/100 != 2 {
-		code, msg := asr.ErrorBody(raw)
-		if msg == "" {
-			msg = resp.Status
-		}
+		code, msg := resp.ErrorBody()
 		if resp.StatusCode/100 == 4 && asr.NoSpeech(code, msg) {
 			return asr.Result{}, nil // silence: nothing was said (StepFun's 400 "no speech found")
 		}
 		return asr.Result{}, asr.HTTPError(ID, resp.StatusCode, code, msg)
 	}
-	return parse(raw)
+	return parse(resp.Body)
 }
 
 // parse reads {"text": …} (with "language" and "duration" in the
@@ -294,13 +228,4 @@ func mimeType(name string) string {
 		return "audio/mpeg"
 	}
 	return "application/octet-stream"
-}
-
-func firstNonEmpty(v ...string) string {
-	for _, s := range v {
-		if s = strings.TrimSpace(s); s != "" {
-			return s
-		}
-	}
-	return ""
 }

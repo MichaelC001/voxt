@@ -67,21 +67,6 @@ func Object(props map[string]*Schema, required ...string) *Schema {
 }
 func String() *Schema { return &Schema{Type: "string"} }
 
-// Range sets minimum and maximum and returns s.
-func (s *Schema) Range(lo, hi float64) *Schema { s.Minimum, s.Maximum = &lo, &hi; return s }
-
-// Count sets min/maxItems (max < 0: unbounded) and returns s.
-func (s *Schema) Count(lo, hi int) *Schema {
-	s.MinItems = &lo
-	if hi >= 0 {
-		s.MaxItems = &hi
-	}
-	return s
-}
-
-// Describe sets the description and returns s.
-func (s *Schema) Describe(d string) *Schema { s.Description = d; return s }
-
 // SchemaError is one validation failure.
 type SchemaError struct {
 	Path   string // JSON pointer-ish: "/lines/3/id"

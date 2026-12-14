@@ -1,6 +1,6 @@
 package main
 
-// The kit's forms and dialogs (ui_kit.go): segmented controls, the
+// The kit's forms and dialogs (ui_kit.go): inputs, segmented controls, the
 // dialog frame and modals.
 
 import (
@@ -9,6 +9,14 @@ import (
 	"github.com/hehehai/VoxtMini/internal/i18n"
 	"github.com/hehehai/VoxtMini/internal/icons"
 )
+
+// formInput writes edits through to a draft without waiting for a bump.
+func (a *app) formInput(field *string) *ui.TextInputElement {
+	sig := bindSig(a, field)
+	return ui.TextInput(sig).OnChange(func() {
+		*field = sig.Get()
+	})
+}
 
 // segmentedFit is ui.Segmented as wide as its segments, for a form's
 // column: there a plain Segmented stretches across, its segments keeping
@@ -81,21 +89,31 @@ func segmentedSome(selected *ui.Signal[int], labels []string, off []bool, tips [
 	return tr
 }
 
+// dismissDialog closes a bound dialog from a button. Clear both the form
+// flag and its signal before rebuilding, even if the dialog was just opened.
+func (a *app) dismissDialog(open *bool) func() {
+	sig := bindSig(a, open)
+	return func() {
+		*open = false
+		sig.Set(false)
+		a.bump()
+	}
+}
+
 // dialogFrame is a dialog in the look of the Settings dialog: a panel
 // over the dimmed page, at most width wide and as tall as its content up
 // to the window's height less margins, with a title row (title, a
 // caption under it, "" for none, and ×), body in a scroll, and footer
 // (the dialog's actions: one primaryButton at most) pinned under a
 // hairline. Escape, a click beside it or × close it (open.Set(false)).
-func dialogFrame(key string, open *ui.Signal[bool], title, sub string, width float32, body, footer func()) {
+func (a *app) dialogFrame(key string, open *ui.Signal[bool], title, sub string, width float32, body, footer func()) {
 	c := ui.Current()
 	size := c.Size()
-	ui.DialogBase(open, func(backdrop, panel ui.Element) {
+	a.dialogOverlay(key, open, standardDialog, func(_, panel ui.Element) {
 		t := curTheme(c)
 		k := tok(t)
 		margin := px(t, sp6)
-		backdrop.Style(style.Background(style.RGBA(0, 0, 0, 0.32)))
-		panel.Key(key).Style(
+		panel.Style(
 			style.Width(func() float32 { return min(size.Get().Width-2*margin, width) }),
 			style.MaxHeight(func() float32 { return size.Get().Height - 2*margin }),
 			style.Radius(px(t, radiusDialog)),
@@ -128,12 +146,11 @@ func dialogFrame(key string, open *ui.Signal[bool], title, sub string, width flo
 // column over the dimmed window), rounded as the dialogs are
 // (radiusDialog; ui.Modal's is MyGo's own). Escape or a click beside it
 // close it (open.Set(false)).
-func modal(open *ui.Signal[bool], fn func()) {
+func (a *app) modal(key string, open *ui.Signal[bool], fn func()) {
 	c := ui.Current()
 	size := c.Size()
-	ui.DialogBase(open, func(backdrop, panel ui.Element) {
+	a.dialogOverlay(key, open, standardDialog, func(_, panel ui.Element) {
 		t := curTheme(c)
-		backdrop.Style(style.Background(style.RGBA(0, 0, 0, 0.4)))
 		panel.Style(
 			style.Padding(t.Space(5)),
 			style.Gap(t.Space(3)),
@@ -145,4 +162,16 @@ func modal(open *ui.Signal[bool], fn func()) {
 		)
 		fn()
 	})
+}
+
+// The close button, Escape, backdrop and footer all dismiss the form
+// immediately, without waiting for another settings change to sync it.
+func draftDialogOpen(close func()) *ui.Signal[bool] {
+	open := ui.NewSignal(true)
+	ui.Watch(open.Get, func(on, _ bool) {
+		if !on {
+			close()
+		}
+	})
+	return open
 }

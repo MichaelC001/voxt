@@ -1,8 +1,7 @@
 package dict
 
 import (
-	"slices"
-	"sort"
+	"iter"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -28,18 +27,19 @@ type Change struct {
 // It also returns what it replaced: each (From, To) once, in the text's
 // order.
 func ReplaceChanges(text string, terms []store.Term) (string, []Change) {
-	type pattern struct {
-		words []string // the alias (or term), split at its spaces
-		term  string   // "" for a term itself: kept as written
-		id    string
-		size  int // characters, for the longest first
+	type match struct {
+		end      int
+		term, id string
 	}
-	var patterns []pattern
-	var changes []Change
+	best := make(map[int]match)
+	index := textIndex{text: text, small: len(terms) < indexThreshold}
 	add := func(s, term, id string) {
-		words := strings.Fields(s)
-		if len(words) > 0 {
-			patterns = append(patterns, pattern{words, term, id, utf8.RuneCountInString(strings.Join(words, " "))})
+		for i, end := range index.matches(s) {
+			// From the same start, a longer pattern always consumes more
+			// text, even across runs of spaces. Keep the first on a tie.
+			if end > best[i].end {
+				best[i] = match{end, term, id}
+			}
 		}
 	}
 	for _, t := range terms {
@@ -58,35 +58,43 @@ func ReplaceChanges(text string, terms []store.Term) (string, []Change) {
 			add(term, "", t.ID)
 		}
 	}
-	if len(patterns) == 0 {
+
+	if len(best) == 0 {
 		return text, nil
 	}
-	sort.SliceStable(patterns, func(i, j int) bool { return patterns[i].size > patterns[j].size })
+	var changes []Change
+	seen := make(map[store.Correction]bool)
 	var b strings.Builder
-	for i := 0; i < len(text); {
-		matched := false
-		for _, p := range patterns {
-			if n := matchAt(text, i, p.words); n > 0 {
-				if p.term == "" {
-					b.WriteString(text[i : i+n])
-				} else {
-					b.WriteString(p.term)
-					c := Change{TermID: p.id, From: text[i : i+n], To: p.term}
-					if !slices.Contains(changes, c) {
-						changes = append(changes, c)
-					}
-				}
-				i += n
-				matched = true
-				break
-			}
+	written, skip := 0, 0
+	for i := range text {
+		if i < skip {
+			continue
 		}
-		if !matched {
-			_, n := utf8.DecodeRuneInString(text[i:])
-			b.WriteString(text[i : i+n])
-			i += n
+		m, ok := best[i]
+		if !ok {
+			continue
+		}
+		skip = m.end
+		if m.term == "" {
+			continue
+		}
+		if written == 0 {
+			b.Grow(len(text))
+			changes = make([]Change, 0, min(len(best), len(terms)))
+		}
+		b.WriteString(text[written:i])
+		b.WriteString(m.term)
+		written = m.end
+		pair := store.Correction{From: text[i:m.end], To: m.term}
+		if !seen[pair] {
+			seen[pair] = true
+			changes = append(changes, Change{TermID: m.id, From: pair.From, To: pair.To})
 		}
 	}
+	if written == 0 {
+		return text, nil
+	}
+	b.WriteString(text[written:])
 	return b.String(), changes
 }
 
@@ -95,51 +103,123 @@ func ReplaceChanges(text string, terms []store.Term) (string, []Change) {
 // whole words, as ReplaceChanges matches): the terms a session's result used.
 func Used(text string, terms []store.Term) []string {
 	var ids []string
+	index := textIndex{text: text, small: len(terms) < indexThreshold}
 	for _, t := range terms {
-		words := strings.Fields(t.Term)
-		if !t.Enabled || len(words) == 0 {
-			continue
-		}
-		for i := 0; i < len(text); {
-			if matchAt(text, i, words) > 0 {
+		if t.Enabled {
+			for range index.matches(strings.TrimSpace(t.Term)) {
 				ids = append(ids, t.ID)
 				break
 			}
-			_, n := utf8.DecodeRuneInString(text[i:])
-			i += n
 		}
 	}
 	return ids
 }
 
-// matchAt is the length in bytes of words matched at text[i:] (0 for
-// none): the words in order, ignoring case, white space between them;
-// a word boundary at either end that is Latin.
-func matchAt(text string, i int, words []string) int {
-	j := i
-	for k, w := range words {
-		if k > 0 {
-			n := 0
-			for j+n < len(text) {
-				r, size := utf8.DecodeRuneInString(text[j+n:])
-				if !unicode.IsSpace(r) {
-					break
-				}
-				n += size
-			}
-			if n == 0 {
-				return 0
-			}
-			j += n
+const indexThreshold = 8 // A handful of terms is cheaper to check directly.
+
+// Index the transcript, not the dictionary. Each pattern looks up the
+// offsets of its first three non-space letters (or a shorter first word).
+// Build only the prefix lengths in use; most patterns need no further work.
+type textIndex struct {
+	text      string
+	small     bool
+	positions [4]map[uint64][]int
+}
+
+func (x *textIndex) matches(s string) iter.Seq2[int, int] {
+	return func(yield func(int, int) bool) {
+		if s == "" || x.text == "" {
+			return
 		}
-		n := prefixFold(text[j:], w)
-		if n == 0 {
+		if x.small {
+			first, _ := utf8.DecodeRuneInString(s)
+			first = fold(first)
+			for i, r := range x.text {
+				if fold(r) != first {
+					continue
+				}
+				if n := matchAt(x.text, i, s); n > 0 && !yield(i, i+n) {
+					return
+				}
+			}
+			return
+		}
+		key, size := prefix(s, 3)
+		pos := x.positions[size]
+		if pos == nil {
+			pos = make(map[uint64][]int)
+			for i := range x.text {
+				if k, n := prefix(x.text[i:], size); n == size {
+					pos[k] = append(pos[k], i)
+				}
+			}
+			x.positions[size] = pos
+		}
+		for _, i := range pos[key] {
+			if n := matchAt(x.text, i, s); n > 0 && !yield(i, i+n) {
+				return
+			}
+		}
+	}
+}
+
+// Each Unicode code point fits in 21 bits. Pack up to three in a key.
+func prefix(s string, limit int) (key uint64, n int) {
+	for _, r := range s {
+		if unicode.IsSpace(r) {
+			break
+		}
+		key = key<<21 | uint64(fold(r))
+		n++
+		if n == limit {
+			break
+		}
+	}
+	return key, n
+}
+
+// Use the smallest rune in the SimpleFold cycle so K, k and K share a key.
+func fold(r rune) rune {
+	if r < utf8.RuneSelf {
+		if 'a' <= r && r <= 'z' {
+			return r - ('a' - 'A')
+		}
+		return r
+	}
+	smallest := r
+	for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
+		smallest = min(smallest, f)
+	}
+	return smallest
+}
+
+// matchAt returns how many bytes of text[i:] match the trimmed pattern,
+// allowing runs of whitespace and requiring word boundaries at Latin ends.
+func matchAt(text string, i int, pattern string) int {
+	j := i
+	rest := pattern
+	for len(rest) > 0 {
+		if j == len(text) {
 			return 0
 		}
-		j += n
+		want, n := utf8.DecodeRuneInString(rest)
+		got, size := utf8.DecodeRuneInString(text[j:])
+		if unicode.IsSpace(want) {
+			if !unicode.IsSpace(got) {
+				return 0
+			}
+			rest = strings.TrimLeftFunc(rest[n:], unicode.IsSpace)
+			j = len(text) - len(strings.TrimLeftFunc(text[j+size:], unicode.IsSpace))
+			continue
+		}
+		if got != want && fold(got) != fold(want) {
+			return 0
+		}
+		rest = rest[n:]
+		j += size
 	}
-	first, _ := utf8.DecodeRuneInString(words[0])
-	last, _ := utf8.DecodeLastRuneInString(words[len(words)-1])
+	first, _ := utf8.DecodeRuneInString(pattern)
+	last, _ := utf8.DecodeLastRuneInString(pattern)
 	if before, _ := utf8.DecodeLastRuneInString(text[:i]); i > 0 && wordRune(first) && wordRune(before) {
 		return 0
 	}
@@ -147,35 +227,6 @@ func matchAt(text string, i int, words []string) int {
 		return 0
 	}
 	return j - i
-}
-
-// prefixFold is the length in bytes of the prefix of s equal to w,
-// ignoring case (0 when s does not start so).
-func prefixFold(s, w string) int {
-	j := 0
-	for _, wr := range w {
-		if j >= len(s) {
-			return 0
-		}
-		r, n := utf8.DecodeRuneInString(s[j:])
-		if !foldEqual(r, wr) {
-			return 0
-		}
-		j += n
-	}
-	return j
-}
-
-// foldEqual: a and b are the same letter, ignoring case.
-func foldEqual(a, b rune) bool {
-	for f := a; ; {
-		if f == b {
-			return true
-		}
-		if f = unicode.SimpleFold(f); f == a {
-			return false
-		}
-	}
 }
 
 // wordRune: a letter or digit of a script that separates its words with

@@ -7,9 +7,8 @@ package vad
 // speech, sending from PreRollMS before that point. While it holds, it
 // keeps only the little audio it may still have to send.
 //
-// The detector keeps listening after the gate opens, so Heard turns true
-// if speech comes after a MaxHold opening. A Gate is not safe for
-// concurrent use.
+// The detector listens until the first speech, even if that comes after
+// a MaxHold opening. A Gate is not safe for concurrent use.
 type Gate struct {
 	d       *Detector
 	aux     *Detector   // Hear's, nil until it is called
@@ -18,9 +17,7 @@ type Gate struct {
 	maxHold int         // bytes
 	keep    int         // bytes held at most while closed
 	buf     []byte
-	start   int // the stream offset of buf[0], in bytes (even)
-	total   int // bytes pushed
-	dropped int
+	dropped int // stream offset of buf[0] while closed, in bytes (even)
 	open    bool
 }
 
@@ -43,11 +40,13 @@ func NewGate(rate int, p Params) *Gate {
 // gate holds; on opening the held audio from the pre-roll on; once open,
 // pcm itself.
 func (g *Gate) Push(pcm []byte) []byte {
+	if g.open && g.Heard() {
+		return pcm
+	}
 	g.d.Write(pcm)
 	if g.m != nil {
 		g.m.feed(pcm)
 	}
-	g.total += len(pcm)
 	if g.open {
 		return pcm
 	}
@@ -57,21 +56,20 @@ func (g *Gate) Push(pcm []byte) []byte {
 	if first >= 0 {
 		from = first*2 - g.preRoll
 	}
-	if g.total >= g.maxHold {
+	if g.dropped+len(g.buf) >= g.maxHold {
 		if m := g.maxHold - g.preRoll; from < 0 || m < from {
 			from = m
 		}
 	}
 	if from >= 0 || first >= 0 {
-		from = max(from, g.start)
-		out := g.buf[from-g.start:]
-		g.dropped += from - g.start
+		from = max(from, g.dropped)
+		out := g.buf[from-g.dropped:]
+		g.dropped = from
 		g.buf, g.open = nil, true
 		return out
 	}
 	if cut := (len(g.buf) - g.keep) &^ 1; cut > 0 {
 		g.buf = g.buf[:copy(g.buf, g.buf[cut:])]
-		g.start += cut
 		g.dropped += cut
 	}
 	return nil
@@ -83,6 +81,9 @@ func (g *Gate) Push(pcm []byte) []byte {
 // the same length. The gate opens when either detector hears speech, and
 // Heard is either's: a filter can only make it open earlier.
 func (g *Gate) Hear(pcm []byte) {
+	if g.open && g.Heard() {
+		return
+	}
 	if g.aux == nil {
 		g.aux = NewDetector(g.d.rate, g.d.p)
 	}

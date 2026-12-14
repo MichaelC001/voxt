@@ -12,6 +12,8 @@ import (
 
 func (h *memHistory) Prune(context.Context, store.Retention) (int, error)          { return 0, nil }
 func (h *memHistory) CountPrune(context.Context, store.Retention) (int, error)     { return 0, nil }
+func (h *memHistory) LockAudioChange() func()                                      { return func() {} }
+func (h *memHistory) AudioNames(context.Context) ([]string, error)                 { return nil, nil }
 func (h *memHistory) DeleteAudio(context.Context) (int, error)                     { return 0, nil }
 func (h *memHistory) FollowUps(context.Context, string) ([]store.FollowUp, error)  { return nil, nil }
 func (h *memHistory) SetFollowUps(context.Context, string, []store.FollowUp) error { return nil }

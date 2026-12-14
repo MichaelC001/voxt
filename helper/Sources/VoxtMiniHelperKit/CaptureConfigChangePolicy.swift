@@ -50,6 +50,18 @@ public struct CaptureConfigChangePolicy: Sendable, Equatable {
         self.maxZeroFrameChanges = max(0, maxZeroFrameChanges)
     }
 
+    /// Resolve one engine attempt from a fresh device list. Only the
+    /// candidate needs a Core Audio stream configuration read, not every
+    /// speaker and microphone attached to the Mac.
+    public static func inputDevice(requestedUID: String?, devices: [UInt32], defaultDevice: UInt32,
+                                   uid: (UInt32) -> String?, hasInput: (UInt32) -> Bool) -> UInt32? {
+        if let requestedUID {
+            return devices.first { uid($0) == requestedUID && hasInput($0) }
+        }
+        guard defaultDevice != 0, devices.contains(defaultDevice), hasInput(defaultDevice) else { return nil }
+        return defaultDevice
+    }
+
     /// Returns true only when an explicit device UID was requested and
     /// resolves to a device different from the current system default input.
     /// Setting kAudioOutputUnitProperty_CurrentDevice when the device is

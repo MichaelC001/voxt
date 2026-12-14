@@ -32,7 +32,7 @@ func Open(ctx context.Context, rt *Runtime, id, dir string) (local.Chat, error) 
 	if err != nil {
 		return nil, err
 	}
-	if ctx.Err() == nil {
+	if ctx.Err() == nil && !rt.touchWarm(b.model) {
 		go func() {
 			wctx, cancel := context.WithTimeout(context.Background(), warmTimeout)
 			defer cancel()

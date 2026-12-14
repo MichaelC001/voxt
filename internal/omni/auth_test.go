@@ -124,3 +124,52 @@ func TestNoTokenServer(t *testing.T) {
 		t.Errorf("a token for a server that takes none: %q", ep.token)
 	}
 }
+
+// A single probe covers both servers. If the cache flag stops argument
+// parsing, only a second probe can tell whether the server takes a token.
+func TestFlagProbes(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name        string
+		opts        omnitest.Opts
+		probes      int
+		cache, auth bool
+	}{
+		{"current", omnitest.Opts{}, 1, true, true},
+		{"auth only", omnitest.Opts{NoCache: true}, 2, false, true},
+		{"cache only", omnitest.Opts{NoToken: true}, 1, true, false},
+		{"neither", omnitest.Opts{Older: true}, 2, false, false},
+		{"inconclusive auth", omnitest.Opts{Mode: omnitest.ModeProbeFail}, 3, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFake(t, tc.opts, nil)
+			for _, id := range []string{VADSilero, ASRFast} {
+				spec, _ := Lookup(id)
+				l, err := f.rt.acquire(t.Context(), spec, f.model(id))
+				if err != nil {
+					t.Fatal(err)
+				}
+				l.release()
+				if (f.endpointOf(t, id).token != "") != tc.auth {
+					t.Errorf("%s: want token = %v", id, tc.auth)
+				}
+				if f.logged("does not know --cache-limit-mb") != (id == ASRFast && !tc.cache) ||
+					f.logged("does not know --auth-token-fd") != !tc.auth {
+					t.Errorf("%s: wrong flag warnings", id)
+				}
+			}
+			probes := f.records("probe")
+			if len(probes) != tc.probes || !strings.HasSuffix(strings.Join(probes[0].Args, " "), "--cache-limit-mb 0 --auth-token-fd -1") {
+				t.Fatalf("probes %+v", probes)
+			}
+			if tc.probes > 1 && slices.Contains(probes[tc.probes-1].Args, "--cache-limit-mb") {
+				t.Error("auth not probed independently")
+			}
+			for i, l := range f.records("launch") {
+				if slices.Contains(l.Args, "--cache-limit-mb") != (i == 1 && tc.cache) {
+					t.Errorf("wrong cache flag: %v", l.Args)
+				}
+			}
+		})
+	}
+}

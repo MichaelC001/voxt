@@ -198,3 +198,31 @@ func TestAudioDir(t *testing.T) {
 		t.Errorf("back: %s", h.AudioDir())
 	}
 }
+
+// The inventory is a projection of List, not a set of files. Include
+// repeated names, ties, missing files and a failed session kept for retry.
+func TestAudioNames(t *testing.T) {
+	h := openTest(t, t.TempDir()).History()
+	at := time.Unix(1700000000, 0)
+	for _, e := range []store.Entry{
+		{ID: "a", Kind: store.KindTranscribe, CreatedAt: at, Audio: "same.wav"},
+		{ID: "b", Kind: store.KindTranslate, CreatedAt: at, Audio: "语音.wav"},
+		{ID: "c", Kind: store.KindRewrite, CreatedAt: at, Result: "text only"},
+		{ID: "d", Kind: store.KindTranscribe, CreatedAt: at.Add(-time.Minute), Audio: "same.wav", Status: store.StatusFailed, AudioUntil: at},
+	} {
+		if err := h.Put(ctx, e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	entries, err := h.List(ctx, store.HistoryQuery{WithAudio: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want []string
+	for _, e := range entries {
+		want = append(want, e.Audio)
+	}
+	if got, err := h.AudioNames(ctx); err != nil || !slices.Equal(got, want) {
+		t.Fatalf("AudioNames = %q, %v; want %q", got, err, want)
+	}
+}

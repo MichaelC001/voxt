@@ -5,21 +5,18 @@ package main
 // results (a click copies one), the Microphone submenu (tray_mic.go),
 // Open VoxtMini, Settings, Quit. With
 // Settings → General → "Keep running when the window closes", closing
-// the window hides it, so the shortcuts keep working; the Dock icon or
-// the menu brings it back. Start transcribing records for the app in
+// the window hides it, so the shortcuts keep working; opening VoxtMini
+// again brings it back. Start transcribing records for the app in
 // front (as the shortcut does) and turns into Stop while a session runs;
 // the icon (Voxt's microphone) shows a recording dot meanwhile.
 
 import (
-	"context"
 	"strings"
-	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/transfer"
 	"github.com/hehehai/VoxtMini/internal/deliver"
 	"github.com/hehehai/VoxtMini/internal/i18n"
-	"github.com/hehehai/VoxtMini/internal/store"
 	"github.com/hehehai/VoxtMini/internal/trayicon"
 	"github.com/hehehai/VoxtMini/internal/uitext"
 )
@@ -35,9 +32,10 @@ type trayState struct {
 	// The Dock (dock.go): the activation policy set last; tests record
 	// the policies set (setPolicy) and say whether the window shows
 	// (winShown).
-	policy    mygo.ActivationPolicy
-	setPolicy func(mygo.ActivationPolicy)
-	winShown  func() bool
+	dockChange uint64
+	policy     mygo.ActivationPolicy
+	setPolicy  func(mygo.ActivationPolicy)
+	winShown   func() bool
 }
 
 // trayRecentN is how many results the menu lists (each as wide as
@@ -69,11 +67,17 @@ func (a *app) applyTray() {
 	t, err := mygo.NewTray(mygo.TrayOptions{Icon: trayicon.Icon(live), IconIsTemplate: true, ToolTip: "VoxtMini"})
 	if err != nil {
 		a.toast(i18n.T("The menu bar icon could not be made: %v", err))
+		if !a.prefs.General.ShowInDock && a.winAway {
+			a.showMainWindow()
+		}
 		return
 	}
 	a.tray, a.trayLive = t, live
 	a.buildTrayMenu()
-	a.loadTrayRecent()
+	// Home may already have read the menu's results at startup.
+	if !a.hm.loading && (!a.hm.read || a.hm.stale || a.hm.err != "") {
+		a.loadHome()
+	}
 }
 
 func (a *app) closeTray() {
@@ -81,27 +85,6 @@ func (a *app) closeTray() {
 		a.tray.Destroy()
 		a.tray = nil
 	}
-}
-
-// loadTrayRecent reads the last results from the history for the menu,
-// then builds it again; at start and after the history changed.
-func (a *app) loadTrayRecent() {
-	if a.tray == nil && a.win != nil {
-		return // no menu to show them in
-	}
-	h := a.lib.store.History()
-	a.async(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		es, err := h.List(ctx, store.HistoryQuery{Limit: 20})
-		if err != nil {
-			return
-		}
-		a.post(func() {
-			a.recent = uitext.RecentResults(es, trayRecentN)
-			a.buildTrayMenu()
-		})
-	})
 }
 
 // trayTip is a result as its item's tooltip shows it: whole, unless very
@@ -176,27 +159,29 @@ func (a *app) copyRecent(text string) {
 	}
 }
 
-// showMainWindow brings the main window back (it may be hidden in the
-// menu bar).
+// showMainWindow also handles Finder and Spotlight reopening a running
+// app. The window may be minimized or behind another app, not just hidden.
 func (a *app) showMainWindow() {
-	if a.win != nil {
-		a.win.Show()
+	if a.win == nil || a.quitting {
+		return
 	}
+	if a.win.IsMinimized() {
+		a.win.Restore()
+	}
+	mygo.App.Show()
+	a.win.Show()
+	mygo.App.Focus()
 }
 
-// keepsRunning says whether closing the window only hides it: "Keep
-// running when the window closes" is on and VoxtMini stays reachable, from
-// its menu bar icon or its Dock icon (Show icon in Dock; a click on it
-// shows the window again, OnActivate), unless the user is quitting.
+// With both icons deliberately off, Finder can still bring the window
+// back. Do not silently hide it if the only requested icon failed.
 func (a *app) keepsRunning() bool {
 	g := a.prefs.General
-	return g.CloseToTray && !a.quitting && (a.tray != nil || g.ShowInDock)
+	return g.CloseToTray && !a.quitting && (!g.MenuBar || a.tray != nil || g.ShowInDock)
 }
 
-// connectWindowLife keeps VoxtMini in the menu bar or the Dock when its
-// window closes (the setting, keepsRunning), and quits otherwise; it
-// reads the permissions again whenever VoxtMini comes to the front
-// (System Settings may have changed them).
+// connectWindowLife hides or quits on close and refreshes permissions
+// whenever VoxtMini comes to the front.
 func (a *app) connectWindowLife() {
 	if a.win == nil {
 		return
@@ -204,17 +189,16 @@ func (a *app) connectWindowLife() {
 	a.win.OnClose(func(e *mygo.CloseEvent) {
 		if a.keepsRunning() {
 			e.PreventDefault()
+			a.dockChange++ // cancel any pending focus restoration
 			a.win.Hide()
 		}
 	})
 	a.win.OnClosed(func() { mygo.App.Quit() })
-	a.watchDock() // dock.go: in the Dock while the window shows
-	mygo.App.OnActivate(func(hasVisibleWindows bool) {
-		if !a.win.IsVisible() {
-			a.win.Show()
-		}
-	})
+	a.win.OnShow(func() { a.post(a.windowBack) })
+	a.win.OnHide(func() { a.post(a.windowAway) })
+	mygo.App.OnActivate(func(bool) { a.post(a.showMainWindow) })
 	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) { a.quitting = true })
+	mygo.App.OnQuitCanceled(func() { a.quitting = false })
 	mygo.App.OnDidBecomeActive(func() {
 		a.post(a.recheckPermissions)
 		a.post(a.familyActivated) // family.go: the family's files again (notifications are hints)

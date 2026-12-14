@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"sync"
 	"time"
 
 	"github.com/hehehai/VoxtMini/internal/core"
@@ -76,31 +75,14 @@ func (c *Chat) Chat(ctx context.Context, req llm.Request) (llm.Response, error) 
 	p.Temperature = &t
 
 	start := time.Now()
-	pump := &deltas{signal: make(chan struct{}, 1)}
-	type result struct {
-		raw json.RawMessage
-		err error
-	}
-	done := make(chan result, 1)
-	go func() {
-		raw, err := c.h.Call(ctx, jobID(), proto.MethodAppleChat, p, pump.note)
-		done <- result{raw, err}
-	}()
-	var res result
-	for waiting := true; waiting; {
-		select {
-		case <-pump.signal:
-			pump.deliver(req.OnDelta)
-		case res = <-done:
-			waiting = false
-		}
-	}
-	pump.deliver(req.OnDelta)
-	if res.err != nil {
-		return llm.Response{}, chatErr(ctx, res.err)
+	raw, err := llm.StreamDeltas(req.OnDelta, chatDelta, func(notify func(proto.Message)) (json.RawMessage, error) {
+		return c.h.Call(ctx, jobID(), proto.MethodAppleChat, p, notify)
+	})
+	if err != nil {
+		return llm.Response{}, chatErr(ctx, err)
 	}
 	var out proto.AppleChatResult
-	if err := json.Unmarshal(res.raw, &out); err != nil {
+	if err := json.Unmarshal(raw, &out); err != nil {
 		return llm.Response{}, &llm.Error{Code: llm.CodeBadResponse, Params: map[string]string{"provider": IntelligenceID, "detail": err.Error()}, Err: err}
 	}
 	finish := llm.FinishStop
@@ -112,39 +94,12 @@ func (c *Chat) Chat(ctx context.Context, req llm.Request) (llm.Response, error) 
 		Latency: time.Since(start)}, nil
 }
 
-// deltas hands the job's deltas (the helper's reader goroutine) to the
-// caller's goroutine, in order.
-type deltas struct {
-	mu      sync.Mutex
-	pending []string
-	signal  chan struct{}
-}
-
-func (d *deltas) note(m proto.Message) {
+func chatDelta(m proto.Message) string {
 	var p proto.AppleDeltaParams
-	if m.Method != proto.MethodAppleDelta || m.DecodeParams(&p) != nil || p.Text == "" {
-		return
+	if m.Method != proto.MethodAppleDelta || m.DecodeParams(&p) != nil {
+		return ""
 	}
-	d.mu.Lock()
-	d.pending = append(d.pending, p.Text)
-	d.mu.Unlock()
-	select {
-	case d.signal <- struct{}{}:
-	default:
-	}
-}
-
-func (d *deltas) deliver(fn func(string)) {
-	d.mu.Lock()
-	out := d.pending
-	d.pending = nil
-	d.mu.Unlock()
-	if fn == nil {
-		return
-	}
-	for _, s := range out {
-		fn(s)
-	}
+	return p.Text
 }
 
 // chatErr is a helper failure as llm's error.

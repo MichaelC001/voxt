@@ -66,19 +66,21 @@ func (a *app) resetFollowUps() {
 	*f = followUps{seq: f.seq + 1}
 }
 
-// askText is what a question is about: the result, else the recognised
-// text.
-func askText(e store.Entry) string {
-	if s := strings.TrimSpace(e.Result); s != "" {
-		return s
-	}
-	return strings.TrimSpace(e.RawText)
+// A queued read, delta or answer from a previous entry must not even
+// rebuild the current one (it could interrupt typing).
+func (a *app) postFollowUp(seq int, apply func()) {
+	a.dispatch(func() {
+		if a.hist.ask.seq == seq {
+			apply()
+			a.bump()
+		}
+	})
 }
 
 // loadFollowUps reads e's follow-ups the first time its details show.
 func (a *app) loadFollowUps(e store.Entry) {
 	f := &a.hist.ask
-	if f.id == e.ID {
+	if f.id == e.ID || !a.historyVisible() {
 		return
 	}
 	a.resetFollowUps()
@@ -88,10 +90,7 @@ func (a *app) loadFollowUps(e store.Entry) {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		list, err := hs.FollowUps(ctx, e.ID)
-		a.post(func() {
-			if f.seq != seq {
-				return
-			}
+		a.postFollowUp(seq, func() {
 			f.loaded, f.list = true, list
 			if err != nil {
 				f.err = i18n.T("Could not read the follow-up questions: %v", err)
@@ -115,7 +114,7 @@ func (a *app) askFollowUp(e store.Entry) {
 	}
 	main := session.MainLanguage(a.prefs, i18n.Locale())
 	in := compose.AskInput{MainLanguage: main, Kind: string(e.Kind), Created: i18n.DateTime(e.CreatedAt),
-		Result: askText(e), Question: q}
+		Result: entryCopyText(e), Question: q}
 	if e.Kind == store.KindRewrite {
 		in.Source, in.Instruct = e.SourceText, e.PromptText
 	}
@@ -152,11 +151,7 @@ func (a *app) askFollowUp(e store.Entry) {
 				}
 				drawn = time.Now()
 				so := written(b.String())
-				a.post(func() {
-					if f.seq == seq {
-						f.partial = so
-					}
-				})
+				a.postFollowUp(seq, func() { f.partial = so })
 			}}
 		answer, err := "", error(nil)
 		chat, _, err := svc.LLM(ctx, m.ID)
@@ -168,20 +163,20 @@ func (a *app) askFollowUp(e store.Entry) {
 				err = errors.New(i18n.T("The model gave no answer."))
 			}
 		}
+		// Check before deferred cancel: by the time the UI receives the
+		// answer even a genuine failure would look like a user stop.
+		stopped := ctx.Err() == context.Canceled
 		var saveErr error
-		if err == nil {
+		if err == nil && !stopped {
 			list = append(append([]store.FollowUp(nil), list...), store.FollowUp{Question: q, Answer: answer, At: time.Now()})
 			sctx, scancel := context.WithTimeout(context.Background(), 10*time.Second)
 			saveErr = hs.SetFollowUps(sctx, id, list)
 			scancel()
 		}
-		a.post(func() {
-			if f.seq != seq {
-				return // the entry was left, or cleared: the answer is not wanted
-			}
+		a.postFollowUp(seq, func() {
 			f.asking, f.partial, f.cancel = "", "", nil
 			switch {
-			case err != nil && ctx.Err() == context.Canceled:
+			case stopped:
 				f.input = q // stopped: the question back in the field
 			case err != nil:
 				f.err, f.input = i18n.T("No answer: %v", err), q
@@ -220,7 +215,7 @@ func (a *app) clearFollowUps(e store.Entry) {
 // followUpSection is the follow-up chat of e, under its texts.
 func (a *app) followUpSection(e store.Entry) {
 	c := ui.Current()
-	if askText(e) == "" {
+	if entryCopyText(e) == "" {
 		return
 	}
 	a.loadFollowUps(e)

@@ -145,14 +145,14 @@ func TestSocketPathLength(t *testing.T) {
 }
 
 func TestLaunchArgs(t *testing.T) {
-	env := []string{"HOME=/tmp/h", "OPENAI_API_KEY=sk-x", "VOXTMINI_DATA_HOME=/tmp/d", "ACTNOW_FAMILY_DIR=/tmp/f", "PATH=/bin"}
+	env := []string{"VOXTMINI_BACKGROUND=0", "HOME=/tmp/h", "OPENAI_API_KEY=sk-x", "VOXTMINI_DATA_HOME=/tmp/d", "ACTNOW_FAMILY_DIR=/tmp/f", "PATH=/bin"}
 	gotApp := strings.Join(launchArgs(env, "/Applications/VoxtMini.app"), " ")
-	wantApp := "-g --env HOME=/tmp/h --env VOXTMINI_DATA_HOME=/tmp/d --env ACTNOW_FAMILY_DIR=/tmp/f /Applications/VoxtMini.app"
+	wantApp := "-g --env VOXTMINI_BACKGROUND=1 --env HOME=/tmp/h --env VOXTMINI_DATA_HOME=/tmp/d --env ACTNOW_FAMILY_DIR=/tmp/f /Applications/VoxtMini.app"
 	if gotApp != wantApp {
 		t.Fatalf("with app: %q, want %q", gotApp, wantApp)
 	}
 	gotBundle := strings.Join(launchArgs(env, ""), " ")
-	wantBundle := "-g --env HOME=/tmp/h --env VOXTMINI_DATA_HOME=/tmp/d --env ACTNOW_FAMILY_DIR=/tmp/f -b dev.hehehai.voxtmini"
+	wantBundle := "-g --env VOXTMINI_BACKGROUND=1 --env HOME=/tmp/h --env VOXTMINI_DATA_HOME=/tmp/d --env ACTNOW_FAMILY_DIR=/tmp/f -b dev.hehehai.voxtmini"
 	if gotBundle != wantBundle {
 		t.Fatalf("without app: %q, want %q", gotBundle, wantBundle)
 	}

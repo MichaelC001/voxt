@@ -155,11 +155,14 @@ func (g Group) Normalized() Group {
 	}
 	g.Apps = apps
 	var urls []string
+	seen := make(map[string]bool, len(g.URLs))
 	for _, u := range g.URLs {
 		u = strings.TrimSpace(u)
-		if u == "" || slices.ContainsFunc(urls, func(v string) bool { return CanonicalPattern(v) == CanonicalPattern(u) }) {
+		key := CanonicalPattern(u)
+		if u == "" || seen[key] {
 			continue
 		}
+		seen[key] = true
 		urls = append(urls, u)
 	}
 	g.URLs = urls

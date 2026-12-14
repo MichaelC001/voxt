@@ -1,12 +1,6 @@
 package llm
 
-import (
-	"context"
-	"encoding/json"
-	"io"
-	"strings"
-	"time"
-)
+import "strings"
 
 // respObject is a Responses API response (non-streamed, or the response
 // in a stream's response.* event).
@@ -116,110 +110,70 @@ func (o *respObject) result() Response {
 	return out
 }
 
-func (r *Responses) readOne(ctx context.Context, body io.Reader, timeout time.Duration) (Response, error) {
-	raw, err := io.ReadAll(io.LimitReader(body, maxBody))
-	if err != nil {
-		return Response{}, ctxErr(ctx, r.preset.ID, err, timeout)
-	}
+func parseResponses(provider string, raw []byte) (Response, error) {
 	var o respObject
-	if err := json.Unmarshal(raw, &o); err != nil {
-		e := newErr(CodeBadResponse, "provider", r.preset.ID, "detail", clip(string(raw), 200))
-		e.Err = err
-		return Response{}, e
+	if err := decodeReply(provider, raw, &o); err != nil {
+		return Response{}, err
 	}
 	if o.Error != nil && (o.Error.Message != "" || o.Error.Code != "") || o.Status == "failed" {
 		if o.Error == nil {
 			o.Error = &respError{Code: "failed"}
 		}
-		return Response{}, o.Error.err(r.preset.ID, o.Model)
+		return Response{}, o.Error.err(provider, o.Model)
 	}
 	return o.result(), nil
 }
 
-// readStream reads the Responses API's events: text deltas
+// responsesEvent reads the Responses API's events: text deltas
 // (response.output_text.delta) go to onDelta; response.completed or
 // response.incomplete ends it with the usage; response.failed and error
 // events are errors. Other events (hosted tools' progress, reasoning) are
 // skipped. A server that sends no deltas but a completed response with
 // text has it sent as one delta.
-func (r *Responses) readStream(ctx context.Context, body io.Reader, onDelta func(string), timeout time.Duration) (Response, error) {
-	var out Response
-	var text strings.Builder
-	var perr error
-	done := false
-	err := readSSE(body, func(ev sseEvent) bool {
-		if ev.Data == "[DONE]" {
-			return false
-		}
-		var e struct {
-			Type     string      `json:"type"`
-			Delta    string      `json:"delta"`
-			Response *respObject `json:"response"`
-			Error    *respError  `json:"error"`
-			Code     string      `json:"code"`
-			Message  string      `json:"message"`
-		}
-		if err := json.Unmarshal([]byte(ev.Data), &e); err != nil {
-			x := newErr(CodeBadResponse, "provider", r.preset.ID, "detail", clip(ev.Data, 200))
-			x.Err = err
-			perr = x
-			return false
-		}
-		if e.Type == "" {
-			e.Type = ev.Event
-		}
-		if e.Response != nil && e.Response.Model != "" {
-			out.Model = e.Response.Model
-		}
-		switch e.Type {
-		case "response.output_text.delta":
-			if e.Delta != "" {
-				text.WriteString(e.Delta)
-				onDelta(e.Delta)
-			}
-		case "response.completed", "response.incomplete":
-			if e.Response != nil {
-				res := e.Response.result()
-				out.FinishReason, out.Usage = res.FinishReason, res.Usage
-				if text.Len() == 0 && res.Text != "" {
-					text.WriteString(res.Text)
-					onDelta(res.Text)
-				}
-			} else {
-				out.FinishReason = FinishStop
-			}
-			done = true
-			return false
-		case "response.failed", "error":
-			re := e.Error
-			if re == nil && e.Response != nil {
-				re = e.Response.Error
-			}
-			if re == nil {
-				re = &respError{Code: e.Code, Message: e.Message}
-			}
-			if re.Code == "" && re.Type == "" && re.Message == "" {
-				re.Code = "failed"
-			}
-			perr = re.err(r.preset.ID, out.Model)
-			return false
-		}
-		return true
-	})
-	if perr != nil {
-		return Response{}, perr
+func (s *replyStream) responsesEvent(name string, data []byte) error {
+	var e struct {
+		Type     string      `json:"type"`
+		Delta    string      `json:"delta"`
+		Response *respObject `json:"response"`
+		Error    *respError  `json:"error"`
+		Code     string      `json:"code"`
+		Message  string      `json:"message"`
 	}
-	if err != nil || ctx.Err() != nil {
-		if err == nil {
-			err = ctx.Err()
+	if err := decodeReply(s.Provider, data, &e); err != nil {
+		return err
+	}
+	if e.Type == "" {
+		e.Type = name
+	}
+	if e.Response != nil && e.Response.Model != "" {
+		s.Model = e.Response.Model
+	}
+	switch e.Type {
+	case "response.output_text.delta":
+		s.delta(e.Delta)
+	case "response.completed", "response.incomplete":
+		if e.Response != nil {
+			res := e.Response.result()
+			s.FinishReason, s.Usage = res.FinishReason, res.Usage
+			if s.text.Len() == 0 {
+				s.delta(res.Text)
+			}
+		} else {
+			s.FinishReason = FinishStop
 		}
-		return Response{}, ctxErr(ctx, r.preset.ID, err, timeout)
+		s.done = true
+	case "response.failed", "error":
+		re := e.Error
+		if re == nil && e.Response != nil {
+			re = e.Response.Error
+		}
+		if re == nil {
+			re = &respError{Code: e.Code, Message: e.Message}
+		}
+		if re.Code == "" && re.Type == "" && re.Message == "" {
+			re.Code = "failed"
+		}
+		return re.err(s.Provider, s.Model)
 	}
-	if !done {
-		e := newErr(CodeNetwork, "provider", r.preset.ID, "detail", "stream ended early")
-		e.Retryable = true
-		return Response{}, e
-	}
-	out.Text = text.String()
-	return out, nil
+	return nil
 }

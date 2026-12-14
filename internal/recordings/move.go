@@ -10,9 +10,11 @@
 package recordings
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log"
 	"os"
@@ -29,12 +31,12 @@ var copyFile = datadir.CopyVerified
 
 // Usage is how many recordings the history keeps and their size.
 func Usage(ctx context.Context, hs store.History) (files int, bytes int64, err error) {
-	list, err := hs.List(ctx, store.HistoryQuery{WithAudio: true})
+	names, err := hs.AudioNames(ctx)
 	if err != nil {
 		return 0, 0, err
 	}
-	for _, e := range list {
-		if fi, err := os.Stat(hs.AudioPath(e.Audio)); err == nil && fi.Mode().IsRegular() {
+	for _, name := range names {
+		if fi, err := os.Stat(hs.AudioPath(name)); err == nil && fi.Mode().IsRegular() {
 			files++
 			bytes += fi.Size()
 		}
@@ -71,6 +73,8 @@ func CheckTarget(from, to string) error {
 // be deleted stays (a file left over, never an entry without its
 // recording). progress gets the recordings done and their number.
 func Move(ctx context.Context, hs store.History, to string, commit func() error, progress func(done, total int)) (MoveResult, error) {
+	unlock := hs.LockAudioChange()
+	defer unlock()
 	var res MoveResult
 	from, def := hs.AudioDir(), hs.DefaultAudioDir()
 	if err := CheckTarget(from, to); err != nil {
@@ -79,7 +83,7 @@ func Move(ctx context.Context, hs store.History, to string, commit func() error,
 	if err := os.MkdirAll(to, 0o755); err != nil {
 		return res, err
 	}
-	list, err := hs.List(ctx, store.HistoryQuery{WithAudio: true})
+	names, err := hs.AudioNames(ctx)
 	if err != nil {
 		return res, err
 	}
@@ -93,12 +97,30 @@ func Move(ctx context.Context, hs store.History, to string, commit func() error,
 		return MoveResult{}, err
 	}
 	// place copies a recording from src into to.
-	place := func(name, src string) error {
+	place := func(name, src string, source fs.FileInfo) error {
 		dst := filepath.Join(to, name)
-		if fi, err := os.Stat(dst); err == nil {
-			if !fi.Mode().IsRegular() || !sameFile(src, dst) {
+		// A symlink to the original would break when we delete it.
+		if fi, err := os.Lstat(dst); err == nil {
+			if !fi.Mode().IsRegular() || (!os.SameFile(source, fi) && !sameFile(src, dst)) {
 				return fmt.Errorf("%s holds another %s already", to, name)
 			}
+			// Same name in the same directory (including directory aliases):
+			// the fallback or late recording is already at its destination.
+			// A hard link in another directory still needs its old name removed.
+			fromDir, err := os.Stat(filepath.Dir(src))
+			if err != nil {
+				return err
+			}
+			toDir, err := os.Stat(to)
+			if err != nil {
+				return err
+			}
+			if os.SameFile(fromDir, toDir) {
+				done[name] = true
+				return nil
+			}
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return err
 		} else {
 			tmp := dst + ".part"
 			if _, err := copyFile(src, tmp); err != nil {
@@ -115,28 +137,29 @@ func Move(ctx context.Context, hs store.History, to string, commit func() error,
 		done[name] = true
 		return nil
 	}
-	for i, e := range list {
+	for i, name := range names {
 		if err := ctx.Err(); err != nil {
 			return rollback(err)
 		}
 		if progress != nil {
-			progress(i, len(list))
+			progress(i, len(names))
 		}
-		if done[e.Audio] || filepath.Base(e.Audio) != e.Audio {
+		if done[name] || filepath.Base(name) != name {
 			continue
 		}
-		src := hs.AudioPath(e.Audio)
-		if _, err := os.Stat(src); err != nil {
+		src := hs.AudioPath(name)
+		fi, err := os.Stat(src)
+		if err != nil {
 			res.Missing++
 			continue
 		}
-		if err := place(e.Audio, src); err != nil {
+		if err := place(name, src, fi); err != nil {
 			return rollback(err)
 		}
 		res.Moved++
 	}
 	if progress != nil {
-		progress(len(list), len(list))
+		progress(len(names), len(names))
 	}
 	if err := ctx.Err(); err != nil {
 		return rollback(err)
@@ -149,18 +172,19 @@ func Move(ctx context.Context, hs store.History, to string, commit func() error,
 		return res, fmt.Errorf("the recordings folder is %s, not %s", got, to)
 	}
 	// A recording kept while the copies were made went to the old folder.
-	if later, err := hs.List(context.WithoutCancel(ctx), store.HistoryQuery{WithAudio: true}); err == nil {
-		for _, e := range later {
-			if done[e.Audio] || filepath.Base(e.Audio) != e.Audio {
+	if later, err := hs.AudioNames(context.WithoutCancel(ctx)); err == nil {
+		for _, name := range later {
+			if done[name] || filepath.Base(name) != name {
 				continue
 			}
 			for _, dir := range []string{from, def} {
-				src := filepath.Join(dir, e.Audio)
-				if _, err := os.Stat(src); err != nil {
+				src := filepath.Join(dir, name)
+				fi, err := os.Stat(src)
+				if err != nil {
 					continue
 				}
-				if err := place(e.Audio, src); err != nil {
-					log.Printf("recordings: %s stays in %s: %v", e.Audio, dir, err)
+				if err := place(name, src, fi); err != nil {
+					log.Printf("recordings: %s stays in %s: %v", name, dir, err)
 				} else {
 					res.Moved++
 				}
@@ -183,7 +207,26 @@ func sameFile(a, b string) bool {
 	if err1 != nil || err2 != nil || fa.Size() != fb.Size() {
 		return false
 	}
-	da, err1 := os.ReadFile(a)
-	db, err2 := os.ReadFile(b)
-	return err1 == nil && err2 == nil && string(da) == string(db)
+	// Compare the actual bytes, but never hold two complete recordings.
+	x, err := os.Open(a)
+	if err != nil {
+		return false
+	}
+	defer x.Close()
+	y, err := os.Open(b)
+	if err != nil {
+		return false
+	}
+	defer y.Close()
+	var left, right [16 << 10]byte
+	for {
+		n, err := io.ReadFull(x, left[:])
+		m, other := io.ReadFull(y, right[:])
+		if n != m || !bytes.Equal(left[:n], right[:m]) {
+			return false
+		}
+		if err != nil || other != nil {
+			return err == other && (err == io.EOF || err == io.ErrUnexpectedEOF)
+		}
+	}
 }

@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// The Qwen3 text decoder Qwen3-ASR and MOSS-Transcribe-Diarize share; only the
-// weight-name prefix differs.
+// Qwen3 text decoder with a configurable weight-name prefix.
 #pragma once
 
 #include <optional>

@@ -8,11 +8,13 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/hehehai/VoxtMini/internal/apple"
+	"github.com/hehehai/VoxtMini/internal/asr"
 	"github.com/hehehai/VoxtMini/internal/knobs"
 	"github.com/hehehai/VoxtMini/internal/llmrt"
 	"github.com/hehehai/VoxtMini/internal/local"
 	"github.com/hehehai/VoxtMini/internal/models"
 	"github.com/hehehai/VoxtMini/internal/omni"
+	"github.com/hehehai/VoxtMini/internal/session"
 	"github.com/hehehai/VoxtMini/internal/settings"
 	"github.com/hehehai/VoxtMini/internal/store"
 )
@@ -58,7 +60,7 @@ func TestModelSettingsDialog(t *testing.T) {
 		t.Errorf("parameters left in Advanced: %q", tt.Texts())
 	}
 	chooseMenu(t, tt, "More actions for Balanced language model", "Settings")
-	if !a.modelSet.open || a.modelSet.id != models.LLMBalanced {
+	if a.modelSet == nil || a.modelSet.id != models.LLMBalanced {
 		t.Fatalf("dialog %+v", a.modelSet)
 	}
 	for _, s := range []string{"Thinking", "Temperature", "Top-p", "Top-k", "Repetition penalty", "Max output tokens"} {
@@ -69,6 +71,12 @@ func TestModelSettingsDialog(t *testing.T) {
 	if hasExact(tt, "Min-p") {
 		t.Error("Qwen3.5 shows min-p")
 	}
+	clickBelow(t, tt, "Temperature")
+	tt.Type("NaN")
+	if !has(tt, "Temperature is out of range.") {
+		t.Error("NaN accepted")
+	}
+	click(t, tt, "Reset to default")
 	clickBelow(t, tt, "Temperature")
 	tt.Type("0.3")
 	frames(tt)
@@ -104,7 +112,7 @@ func TestModelSettingsDialog(t *testing.T) {
 		t.Errorf("from the settings: %q", a.modelSet.vals)
 	}
 	click(t, tt, "Done")
-	if a.modelSet.open {
+	if a.modelSet != nil {
 		t.Error("Done left it open")
 	}
 	// Another family: LFM2 has min-p, no thinking, no top-k.
@@ -172,9 +180,43 @@ func TestModelThinks(t *testing.T) {
 	s.Models = m
 	s.Features.Rewrite.LLM = fakeLLMModel.ID
 	lm := readyLocal()
-	svc, err := resolver(lm)(context.Background(), store.KindRewrite, s)
+	svc, err := resolver(lm)(context.Background(), session.ModelNeeds{Kind: store.KindRewrite, Speech: true}, s)
 	if err != nil || !svc.LLMInfo.Thinks { // fakeLLMModel is the balanced model, Thinking on
 		t.Errorf("resolved %+v %v", svc.LLMInfo, err)
+	}
+}
+
+// Count at the outer Services boundary, before the configured ASR can
+// touch the Keychain, Apple Speech or the local runtime.
+type speechProbe struct {
+	*fakeLocal
+	opened []string
+}
+
+func (p *speechProbe) ASR(ctx context.Context, id string) (asr.Provider, local.Model, error) {
+	p.opened = append(p.opened, id)
+	return p.fakeLocal.ASR(ctx, id)
+}
+
+func TestResolverSpeechNeeds(t *testing.T) {
+	for _, id := range []string{settings.RemoteID("openai"), apple.SpeechID} {
+		s := settings.Defaults()
+		s.Features.Translate.ASR = id
+		p := &speechProbe{fakeLocal: readyLocal()}
+		p.ASRP = nil // the selected service is unavailable
+		resolve := resolver(p)
+		needs := session.ModelNeeds{Kind: store.KindTranslate}
+		svc, err := resolve(context.Background(), needs, s)
+		if err != nil || len(p.opened) != 0 || svc.LLM == nil || svc.ASR != nil || svc.VAD != nil {
+			t.Fatalf("text with %s: opened %q, services %+v, error %v", id, p.opened, svc, err)
+		}
+		// No selection: ask for speech, but don't warm the LLM when
+		// recognition is impossible (the session reports ProblemNoASR).
+		needs.Speech = true
+		svc, err = resolve(context.Background(), needs, s)
+		if err != nil || len(p.opened) != 1 || p.opened[0] != id || svc.ASR != nil || svc.LLM != nil {
+			t.Fatalf("audio with %s: opened %q, services %+v, error %v", id, p.opened, svc, err)
+		}
 	}
 }
 

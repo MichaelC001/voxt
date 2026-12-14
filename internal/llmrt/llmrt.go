@@ -19,20 +19,18 @@
 // to unload. The catalogue, the downloads and local.Services are M1b's;
 // dev.go's VOXTMINI_DEV_LLM is a hook for trying a model without them.
 //
-// Imports: core, lang, llm, llmrt/wire, local, macx, resident.
+// Imports: core, lang, llm, llmrt/wire, local, macx, procio, resident.
 package llmrt
 
 import (
 	"context"
 	"errors"
-	"os"
-	"path/filepath"
-	"runtime"
 	"time"
 
 	"github.com/hehehai/VoxtMini/internal/core"
 	"github.com/hehehai/VoxtMini/internal/llmrt/wire"
 	"github.com/hehehai/VoxtMini/internal/macx"
+	"github.com/hehehai/VoxtMini/internal/procio"
 	"github.com/hehehai/VoxtMini/internal/resident"
 )
 
@@ -52,24 +50,7 @@ const EnvBin = "VOXTMINI_LLM"
 // the app's resources (packaged, mygo dev, or go run from the project).
 // It returns an absolute path, or "" when there is none.
 func Find(resources string, env bool) string {
-	if p := os.Getenv(EnvBin); p != "" && env {
-		if abs, err := filepath.Abs(p); err == nil {
-			return abs
-		}
-		return p
-	}
-	for _, p := range []string{
-		filepath.Join(resources, "llm", BinName),
-		filepath.Join(resources, runtime.GOOS+"-"+runtime.GOARCH, "llm", BinName),
-	} {
-		if st, err := os.Stat(p); err == nil && !st.IsDir() {
-			if abs, err := filepath.Abs(p); err == nil {
-				return abs
-			}
-			return p
-		}
-	}
-	return ""
+	return procio.Find(resources, "llm", BinName, EnvBin, env)
 }
 
 // DefaultIdleTimeout is how long the process stays without a call.

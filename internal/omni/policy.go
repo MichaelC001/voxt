@@ -189,20 +189,24 @@ func spaced(r rune) bool {
 func joinParts(parts []string) string {
 	var b strings.Builder
 	for _, p := range parts {
-		p = strings.TrimSpace(p)
-		if p == "" {
-			continue
-		}
-		if b.Len() > 0 {
-			last, _ := utf8.DecodeLastRuneInString(b.String())
-			first, _ := utf8.DecodeRuneInString(p)
-			if spaced(last) && spaced(first) {
-				b.WriteByte(' ')
-			}
-		}
-		b.WriteString(p)
+		appendPart(&b, p)
 	}
 	return b.String()
+}
+
+func appendPart(b *strings.Builder, p string) {
+	p = strings.TrimSpace(p)
+	if p == "" {
+		return
+	}
+	if b.Len() > 0 {
+		last, _ := utf8.DecodeLastRuneInString(b.String())
+		first, _ := utf8.DecodeRuneInString(p)
+		if spaced(last) && spaced(first) {
+			b.WriteByte(' ')
+		}
+	}
+	b.WriteString(p)
 }
 
 func itoa(v int) string { return strconv.Itoa(v) }

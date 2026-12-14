@@ -3,6 +3,7 @@ package main
 import (
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -27,6 +28,41 @@ func (l *cueLog) get() []string {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return slices.Clone(l.names)
+}
+
+type micSettings struct {
+	settings.Service
+	reads atomic.Int32
+}
+
+func (s *micSettings) Get() settings.Settings {
+	s.reads.Add(1)
+	return s.Service.Get()
+}
+
+// Count the settings snapshots on the synchronous path to capture, not
+// how long the fake helper takes to produce its first audio. App enhancement
+// must still recognise a user-added browser and read its address.
+func TestSessionMicStartSettingsSnapshot(t *testing.T) {
+	target := proto.App{BundleID: "org.example.browser"}
+	a := newSessionApp(t, "", func(s *settings.Settings) {
+		s.AppEnhancement.Browsers = []settings.Browser{{BundleID: target.BundleID}}
+	}, readyLocal())
+	st := &micSettings{Service: a.settings}
+	a.settings = st
+	a.openSessions() // wire the counter into both the manager and its scene config
+	if n := a.startTranscribe(target, "", false); n != nil {
+		t.Fatal(n)
+	}
+	if n := st.reads.Load(); n != 1 {
+		t.Errorf("synchronous settings snapshots starting Transcribe: %d, want 1", n)
+	}
+	a.pump("first audio and browser lookup", func() bool {
+		_, read := a.urlReads[target.BundleID]
+		return read && !a.sess.HeardAt.IsZero()
+	})
+	a.cancelSession()
+	a.pump("cancel", func() bool { return a.sess.State == session.Cancelled })
 }
 
 // TestSessionMicNeverStarted is 11-14's first activation after launch

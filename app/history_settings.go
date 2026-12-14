@@ -34,26 +34,29 @@ type histSettingsState struct {
 	exportSel         string
 	// The question before a clean-up setting deletes entries: open, how
 	// many, the setting.
-	pruneAsk bool
-	pruneN   int
-	pruneTo  settings.History
+	pruneAsk  bool
+	pruneN    int
+	pruneTo   *settings.History
+	pruneDone bool // Done while counting: save only if nothing would be deleted
 	// The question before deleting every recording.
 	delAudioAsk bool
-	// The recordings' number (-1: unknown) and size; usageFor is ""
-	// (measure them), "loading" or "done"; usageSeq numbers the reads.
-	usageN     int
-	usageBytes int64
-	usageFor   string
-	usageSeq   int
+	usage       *recordingUsage // nil to measure again
 	// audioMissing is the folder chosen for the recordings when it was
 	// not there (the default one is in use meanwhile).
 	audioMissing string
+	dirSeq       int // only the latest folder check can switch the store
 	// busy is the job running ("move", "export"), with its progress.
 	busy        string
 	done, total int
 	cancel      context.CancelFunc
 	// The clean-up runs; it runs again when it ends.
 	pruning, pruneAgain bool
+}
+
+type recordingUsage struct {
+	n     int // -1 on failure
+	bytes int64
+	done  bool
 }
 
 // keepDaysLabels and keepCountLabels are the choices' labels, in
@@ -85,10 +88,11 @@ func (a *app) historySettingsButton() {
 // and looking for a missing folder again.
 func (a *app) openHistorySettingsDialog() {
 	hs := &a.histSet
-	hs.open, hs.formFor, hs.usageFor = true, "", ""
-	if hs.busy == "" {
+	hs.open, hs.formFor, hs.usage = true, "", nil
+	if hs.busy == "" && a.prefs.History.AudioDir != "" {
 		a.applyAudioDir()
 	}
+	a.bump()
 }
 
 // syncHistForm sets the clean-up's controls from the setting, unless a
@@ -112,20 +116,28 @@ func (a *app) historySettingsDialog() {
 	if !hs.open {
 		return
 	}
-	if hs.usageFor == "" {
+	if hs.usage == nil {
 		a.loadRecordingUsage()
 	}
 	a.syncHistForm()
 	openSig := bindSig(a, &hs.open)
-	dialogFrame("hist-set", openSig, i18n.T("History settings"), "", 560, func() {
+	ui.Effect(func() {
+		if !openSig.Get() && hs.open { // Escape, backdrop or ×, not Done
+			hs.open = false
+			a.bump()
+		}
+	})
+	a.dialogFrame("hist-set", openSig, i18n.T("History settings"), "", 560, func() {
 		a.histRecordingsSection()
 		a.histCleanupSection()
 	}, func() {
 		ui.Spacer()
+		dismiss := a.dismissDialog(&hs.open)
 		primaryButton(i18n.T("Done")).Key("hist-set-done").OnClick(func() {
-			hs.open = false
-			openSig.Set(false)
-			a.bump()
+			if hs.formFor == "asking" && !hs.pruneAsk {
+				hs.pruneDone = true
+			}
+			dismiss()
 		})
 	})
 	a.histSetQuestions()
@@ -139,14 +151,7 @@ func (a *app) histRecordingsSection() {
 	h := a.lib.store.History()
 	busy := hs.busy != ""
 	sectionTitleText(i18n.T("Recordings"))
-	settingRow("hist-set-audio", i18n.T("Keep the recordings"), i18n.T("Off: only failed recordings are kept, for 7 days, to retry."), func() {
-		sig := bindSig(a, &a.settingsForm.keepAudio)
-		ui.Switch(sig, "").Key("hist-set-audio").Label(i18n.T("Save each recording")).Disabled(!a.prefs.Privacy.KeepHistory).OnChange(func() {
-			on := sig.Peek()
-			a.settingsForm.keepAudio = on
-			a.updateSettings(func(s *settings.Settings) { s.Privacy.KeepAudio = on })
-		})
-	})
+	a.keepAudioRow("hist-set-audio")
 	chosen := a.prefs.History.AudioDir
 	shown := chosen
 	if shown == "" {
@@ -169,16 +174,17 @@ func (a *app) histRecordingsSection() {
 	if m := hs.audioMissing; m != "" {
 		notice("hist-set-missing", noticeWarn, i18n.T("%s is not available: new recordings go to %s until it is back.", uitext.ShortPath(m), uitext.ShortPath(h.DefaultAudioDir())), "", nil, nil)
 	}
+	u := hs.usage
 	usage := i18n.T("Measuring…")
 	switch {
-	case hs.usageFor != "done":
-	case hs.usageN < 0:
+	case !u.done:
+	case u.n < 0:
 		usage = i18n.T("Could not measure them")
 	default:
-		usage = i18n.N(hs.usageN, "%d recording · %s", "%d recordings · %s", hs.usageN, uitext.HumanBytes(hs.usageBytes))
+		usage = i18n.N(u.n, "%d recording · %s", "%d recordings · %s", u.n, uitext.HumanBytes(u.bytes))
 	}
 	settingRowNote("hist-set-usage", i18n.T("Saved recordings"), usage, func() {
-		ui.Button(i18n.T("Delete all")).Key("hist-set-delete").Disabled(busy || hs.usageN <= 0).OnClick(func() {
+		ui.Button(i18n.T("Delete all")).Key("hist-set-delete").Disabled(busy || u.n <= 0).OnClick(func() {
 			hs.delAudioAsk = true
 			a.bump()
 		})
@@ -192,7 +198,7 @@ func (a *app) histRecordingsSection() {
 		ui.Select(expSig, opts).Key("hist-set-scope").Label(i18n.T("Which recordings")).Style(style.Width(px(t, 200)), style.Shrink(1), style.MinWidth(px(t, 120))).OnChange(func() {
 			hs.exportSel = expSig.Peek()
 		})
-		ui.Button(i18n.T("Export")).Key("hist-set-export").Disabled(busy || hs.usageN == 0).OnClick(func() {
+		ui.Button(i18n.T("Export")).Key("hist-set-export").Disabled(busy || u.n == 0).OnClick(func() {
 			only := hs.exportSel == opts[1]
 			chooseFolder(a, i18n.T("Export the recordings"), i18n.T("Export here"), func(dir string) { a.exportRecordings(dir, only) })
 		})
@@ -248,10 +254,6 @@ func (a *app) histCleanupSection() {
 	t := curTheme(c)
 	hs := &a.histSet
 	sectionTitleText(i18n.T("Auto-cleanup")).Style(style.Margin(px(t, sp4), 0, 0, 0))
-	ask := func(next settings.History) {
-		hs.formFor = "asking"
-		a.askCleanup(next)
-	}
 	settingRow("hist-set-clean", i18n.T("Clean up automatically"), i18n.T("Deletes old entries and their recordings."), func() {
 		sig := bindSig(a, &hs.cleanOn)
 		ui.Switch(sig, "").Key("hist-set-clean").Label(i18n.T("Clean up the history")).OnChange(func() {
@@ -259,7 +261,7 @@ func (a *app) histCleanupSection() {
 			next := a.prefs.History
 			next.CleanupOff = !hs.cleanOn
 			if hs.cleanOn {
-				ask(next)
+				a.askCleanup(next)
 			} else {
 				a.saveCleanup(next)
 			}
@@ -276,7 +278,7 @@ func (a *app) histCleanupSection() {
 			hs.daysSel = sig.Peek()
 			next := a.prefs.History
 			next.KeepDays = settings.KeepDaysChoices[max(slices.Index(opts, hs.daysSel), 0)]
-			ask(next)
+			a.askCleanup(next)
 		})
 	})
 	settingRow("hist-set-count", i18n.T("Keep at most"), i18n.T("For each feature."), func() {
@@ -286,7 +288,7 @@ func (a *app) histCleanupSection() {
 			hs.countSel = sig.Peek()
 			next := a.prefs.History
 			next.KeepCount = settings.KeepCountChoices[max(slices.Index(opts, hs.countSel), 0)]
-			ask(next)
+			a.askCleanup(next)
 		})
 	})
 }
@@ -306,7 +308,7 @@ func (a *app) histSetQuestions() {
 				a.bump()
 			}
 		})
-		modal(pruneSig, func() {
+		a.modal("hist-prune", pruneSig, func() {
 			ui.Text(i18n.N(n, "Delete %d entry now?", "Delete %d entries now?", n)).Style(style.FontWeight(style.Bold))
 			ui.Text(i18n.N(n, "This will delete %d entry and its recording now, and others as they pass the limit. This cannot be undone.",
 				"This will delete %d entries and their recordings now, and others as they pass the limit. This cannot be undone.", n)).Style(style.Width(px(t, 380)))
@@ -320,22 +322,18 @@ func (a *app) histSetQuestions() {
 				recordButton(i18n.T("Delete")).Key("hist-prune-ok").OnClick(func() {
 					hs.pruneAsk = false
 					pruneSig.Set(false)
-					a.saveCleanup(hs.pruneTo)
+					a.saveCleanup(*hs.pruneTo)
 				})
 			})
 		})
 	}
 	if hs.delAudioAsk {
 		delSig := bindSig(a, &hs.delAudioAsk)
-		modal(delSig, func() {
+		a.modal("hist-del-audio", delSig, func() {
 			ui.Text(i18n.T("Delete every recording?")).Style(style.FontWeight(style.Bold))
 			ui.Text(i18n.T("The recordings of every entry are deleted; the entries and their texts stay. This cannot be undone.")).Style(style.Width(px(t, 380)))
 			ui.Row().Style(style.Gap(px(t, sp2)), style.Justify(style.End)).Children(func() {
-				ui.Button(i18n.T("Cancel")).Key("hist-delaudio-cancel").AutoFocus().OnClick(func() {
-					hs.delAudioAsk = false
-					delSig.Set(false)
-					a.bump()
-				})
+				ui.Button(i18n.T("Cancel")).Key("hist-delaudio-cancel").AutoFocus().OnClick(a.dismissDialog(&hs.delAudioAsk))
 				recordButton(i18n.T("Delete the recordings")).Key("hist-delaudio-ok").OnClick(func() {
 					hs.delAudioAsk = false
 					delSig.Set(false)

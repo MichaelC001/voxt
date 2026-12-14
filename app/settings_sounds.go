@@ -288,14 +288,8 @@ func (a *app) trySound(c cue) {
 func (a *app) soundsRow() {
 	c := ui.Current()
 	t := curTheme(c)
-	settingRow("audio-sounds", i18n.T("Play sounds"), "", func() {
-		sig := bindSig(a, &a.settingsForm.sounds)
-		ui.Switch(sig, "").Key("audio-sounds-switch").Label(i18n.T("Play sounds")).OnChange(func() {
-			on := sig.Peek()
-			a.settingsForm.sounds = on
-			a.updateSettings(func(s *settings.Settings) { s.Audio.Sounds = on })
-		})
-	})
+	a.switchRow("audio-sounds", i18n.T("Play sounds"), "",
+		&a.settingsForm.sounds, func(s *settings.Settings, on bool) { s.Audio.Sounds = on })
 	if !a.settingsForm.sounds {
 		return
 	}
@@ -316,7 +310,7 @@ func (a *app) soundsRow() {
 					st = &soundPickerState{}
 					a.sounds.pickers[ev.ID] = st
 				}
-				soundPicker(soundPickerSpec{
+				a.soundPicker(soundPickerSpec{
 					Name:      name,
 					Event:     ev,
 					Choice:    choice,

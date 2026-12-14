@@ -11,10 +11,11 @@ It speaks [llm protocol 1](../docs/llm-protocol.md) over stdin and stdout; `inte
 ## Layout
 
 ```
+swift-wire/                  local Swift package: JSON lines, shared with voxtmini-helper and linked statically
 llm/
   Package.swift              Swift 6.2, macOS 15; mlx-swift 0.31.6, mlx-swift-lm @c6446cf, swift-transformers 1.3.4,
                              llama.swift 2.10549.0 (Voxt's pins); Package.resolved is committed
-  Sources/VoxtMiniLLMKit/     no dependencies, tested with a fake engine:
+  Sources/VoxtMiniLLMKit/     no third-party dependencies, tested with a fake engine:
     Wire.swift, WireTypes.swift   the protocol (mirror of internal/llmrt/wire)
     Server.swift                  routing, hello first, one queue for load/unload/chat, jobs and job.cancel, stdin
     Engine.swift                  the Engine protocol; TextCollector + RepetitionGuard (Voxt's); UTF8Pieces

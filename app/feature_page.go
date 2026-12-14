@@ -20,6 +20,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/hehehai/VoxtMini/internal/hotkey"
 	"github.com/hehehai/VoxtMini/internal/i18n"
+	"github.com/hehehai/VoxtMini/internal/settings"
 	"github.com/hehehai/VoxtMini/internal/store"
 	"github.com/hehehai/VoxtMini/internal/uitext"
 )
@@ -37,10 +38,8 @@ type featureUI struct {
 	rows  []keyRow
 	paste keyRow
 	seen  string
-	// asr and llm are the models' selects; svcSeen what they were
-	// last set from.
+	// asr and llm are the models' selects.
 	asr, llm string
-	svcSeen  string
 	// lang is Translate's target select.
 	lang string
 	// prompt is the task prompt as typed; promptSeen what it was last
@@ -133,6 +132,17 @@ func (a *app) featurePage(feature string) {
 			}
 			a.featurePrompt(feature)
 			a.featureTry(feature)
+		})
+	})
+}
+
+// featureSwitch binds the same field in the page and the settings update.
+func (a *app) featureSwitch(key, title, tip string, disabled bool, field func(*settings.Features) *bool) {
+	settingRow(key, title, tip, func() {
+		sig := bindSig(a, field(&a.prefs.Features))
+		ui.Switch(sig, "").Key(key + "-switch").Label(title).Disabled(disabled).OnChange(func() {
+			on := sig.Get()
+			a.updateSettings(func(s *settings.Settings) { *field(&s.Features) = on })
 		})
 	})
 }

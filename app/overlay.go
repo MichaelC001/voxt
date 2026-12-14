@@ -96,8 +96,9 @@ type overlayState struct {
 			id string
 			w  int
 		}
-		// textW holds the sizes of the texts the face's size depends on
-		// (the live text, the group's name, a notice's line, the answer
+		caption liveCaption
+		// textW holds the sizes of the other texts the face depends on
+		// (the group's name, a notice's line, the answer
 		// card's texts, wrapped), as the overlay's view measured them
 		// (overlayMeasure); a text not there yet is guessed (guessText)
 		// until it is.
@@ -206,6 +207,9 @@ func (a *app) overlayModeNow() overlayMode {
 // (reveal): no frame of the last face shows.
 func (a *app) overlaySync() {
 	mode := a.overlayModeNow()
+	if mode != ovRecording && mode != ovWorking {
+		a.ov.caption = liveCaption{}
+	}
 	was := a.ov.shown
 	if mode == ovHidden {
 		// The face stays as it was while it fades; the next showing sizes
@@ -368,6 +372,7 @@ func (a *app) closeOverlay() {
 		a.ov.win = nil
 	}
 	a.ov.shown, a.ov.visible = false, false
+	a.ov.caption = liveCaption{}
 }
 
 // overlayTheme is the overlay's theme: the dark tokens, always.

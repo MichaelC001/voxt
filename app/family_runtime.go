@@ -51,6 +51,10 @@ func (a *app) modelEvents(worker string) func(resident.Event) {
 	fam := a.familyModelEvents(worker)
 	return func(ev resident.Event) {
 		a.noteModel(ev, time.Now())
+		if ev.Kind == resident.Loaded && (fam != nil || a.memWatch.Load() != nil) {
+			ev.Bytes = processBytes(ev.PID, ev.Bytes)
+		}
+		a.modelMemoryEvent(ev)
 		if fam != nil {
 			fam(ev)
 		}
@@ -72,7 +76,7 @@ func (a *app) familyModelEvents(worker string) func(resident.Event) {
 			if mgr != nil {
 				rev = mgr.Status(ev.ID).Revision
 			}
-			rt.Loaded(ev.ID, worker, m.Repo, rev, modelBytes(ev, m))
+			rt.Loaded(ev.ID, worker, m.Repo, rev, modelBytes(ev.Bytes, m))
 		case resident.Busy:
 			rt.Busy(ev.ID)
 		case resident.Idle:
@@ -112,14 +116,9 @@ func lookupModel(mgr *models.Manager, id string) models.Model {
 // modelBytes is the memory a model loaded in takes: the process's
 // measure (macx: its footprint or resident memory), else what the
 // runtime reported, else the size of its files.
-func modelBytes(ev resident.Event, m models.Model) int64 {
-	if ev.PID > 0 {
-		if b, err := procMemory(ev.PID); err == nil && b > 0 {
-			return b
-		}
-	}
-	if ev.Bytes > 0 {
-		return ev.Bytes
+func modelBytes(b int64, m models.Model) int64 {
+	if b > 0 {
+		return b
 	}
 	return m.Size()
 }

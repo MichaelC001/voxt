@@ -65,6 +65,7 @@ func TestModelsMemory(t *testing.T) {
 	seedModels(t, a, models.ASRFast, models.LLMFast, models.LLMTranslate)
 
 	a.navigate(modelsPath)
+	drain := queuePosts(a)
 	if has(tt, "Loaded") || len(a.modelMem) != 0 {
 		t.Fatalf("nothing is loaded: %v %q", a.modelMem, tt.Texts())
 	}
@@ -81,6 +82,14 @@ func TestModelsMemory(t *testing.T) {
 		}
 		return len(ps) == 1
 	})
+	eventually(t, "the load wakes the page", func() bool {
+		drain()
+		_, ok := a.modelMem[models.ASRFast]
+		return ok
+	})
+	if len(pm.asked) != 1 {
+		t.Fatalf("expected one shared measurement on load, got %v", pm.asked)
+	}
 	pm.set(pid, 1536<<20)
 	chat, _, err := a.local.LLM(context.Background(), models.LLMFast)
 	if err != nil {
@@ -90,6 +99,7 @@ func TestModelsMemory(t *testing.T) {
 		t.Fatal(err)
 	}
 	timers.advance(memPoll)
+	drain()
 	frames(tt)
 	speech := has(tt, "Loaded · 1.5 GB in memory")
 	a.navigate(modelsPath + "/language")
@@ -104,9 +114,21 @@ func TestModelsMemory(t *testing.T) {
 		t.Errorf("asked %v", pm.asked)
 	}
 
+	// An unchanged pair of residents needs one measurement each per
+	// tick, no UI posts (not even a live redraw) and no second chain.
+	reads, rev, live := len(pm.asked), a.rev.Peek(), a.liveRev.Peek()
+	a.modelsShown()
+	timers.advance(20 * memPoll)
+	drain()
+	if n := len(pm.asked) - reads; n != 40 || rev != a.rev.Peek() || live != a.liveRev.Peek() {
+		t.Fatalf("20 unchanged ticks: %d reads, %d redraws, %d live updates", n, a.rev.Peek()-rev, a.liveRev.Peek()-live)
+	}
+	t.Logf("20 unchanged ticks: %d reads, 0 redraws", len(pm.asked)-reads)
+
 	// Measured again on the next tick; zh-Hans says it in Chinese.
 	pm.set(pid, 1<<30)
 	timers.advance(memPoll)
+	drain()
 	i18n.SetLocale("zh-Hans")
 	a.navigate(modelsPath + "/speech")
 	frames(tt)
@@ -115,10 +137,16 @@ func TestModelsMemory(t *testing.T) {
 	}
 	i18n.SetLocale("en")
 
-	// Another page stops the ticks; the next visit measures at once.
-	a.navigate("/home")
+	// A queued change must not land after the page goes away.
+	pm.set(pid, 3<<30)
 	timers.advance(memPoll)
-	if a.memPolling {
+	a.navigate("/home")
+	drain()
+	if a.modelMem[models.ASRFast] != 1<<30 {
+		t.Fatal("accepted an obsolete measurement")
+	}
+	timers.advance(memPoll)
+	if a.memWatch.Load() != nil {
 		t.Error("still measuring on Home")
 	}
 	asked := len(pm.asked)
@@ -130,12 +158,30 @@ func TestModelsMemory(t *testing.T) {
 	rt.Unload()
 	eventually(t, "the unload", func() bool { return len(a.omniRT.Processes()) == 0 })
 	a.navigate(modelsPath)
+	drain()
 	frames(tt)
 	if has(tt, "Loaded") || len(a.modelMem) != 0 {
 		t.Errorf("after the unload: %v %q", a.modelMem, tt.Texts())
 	}
-	if !a.memPolling {
-		t.Error("the visit did not start measuring")
+	if a.memWatch.Load() == nil {
+		t.Error("the visit did not start watching")
+	}
+}
+
+// TestModelsMemoryEmpty: ten minutes on the empty page used to run
+// 200 more timers, reads and UI posts. It should do nothing now.
+func TestModelsMemoryEmpty(t *testing.T) {
+	a, _, _ := newTestApp(t)
+	a.navigate(modelsPath)
+	a.windowAway()
+	timers := new(fakeTimers).install(a)
+	posts := 0
+	a.postQueue = func(fn func()) { posts++; fn() }
+	a.windowBack()
+	timers.advance(200 * memPoll)
+	t.Logf("200 empty intervals: %d timers, %d posts", timers.added, posts)
+	if timers.added != 0 || posts != 0 {
+		t.Error("empty page kept polling")
 	}
 }
 

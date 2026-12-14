@@ -240,7 +240,7 @@ func TestMCPAskDialogConnectAndManage(t *testing.T) {
 	// Connect prompt -> Always allow persists client in settings.MCP.Clients.
 	ansCh := make(chan mcp.Answer, 1)
 	cl := mcp.Client{Key: "/Applications/Codex.app|TEAM1", App: "Codex", Path: "/Applications/Codex.app", Team: "TEAM1"}
-	ask := &mcpAsk{q: mcp.Question{Kind: mcp.AskConnect, Client: cl}, answer: ansCh, open: true}
+	ask := &mcpAsk{q: mcp.Question{Kind: mcp.AskConnect, Client: cl}, answer: ansCh}
 	a.mcpAsks = []*mcpAsk{ask}
 	a.bump()
 	frames(tt)
@@ -260,7 +260,6 @@ func TestMCPAskDialogConnectAndManage(t *testing.T) {
 	ask2 := &mcpAsk{
 		q:      mcp.Question{Kind: mcp.AskManage, Client: cl, Tool: "upsert_terms", Summary: "Add 2 terms"},
 		answer: ansCh2,
-		open:   true,
 	}
 	a.mcpAsks = []*mcpAsk{ask2}
 	a.bump()
@@ -271,6 +270,24 @@ func TestMCPAskDialogConnectAndManage(t *testing.T) {
 	click(t, tt, "Allow 1 min")
 	if got := <-ansCh2; got != mcp.AllowMinute {
 		t.Fatalf("manage answer = %v, want AllowMinute", got)
+	}
+	// Dismissing a fresh prompt must not affect an older prompt or later approvals.
+	ask3 := &mcpAsk{q: ask2.q, answer: make(chan mcp.Answer, 1)}
+	a.mcpAsks = []*mcpAsk{ask3}
+	a.bump()
+	frames(tt)
+	if ask3.open == nil || ask3.open == ask2.open {
+		t.Fatal("expected an independent signal for the new prompt")
+	}
+	ask3.open.Set(false)
+	frames(tt)
+	select {
+	case got := <-ask3.answer:
+		if got != mcp.Deny {
+			t.Fatalf("dismissed prompt returned %v", got)
+		}
+	default:
+		t.Fatal("dismissal did not resolve prompt")
 	}
 }
 

@@ -20,6 +20,7 @@ import (
 	"github.com/hehehai/VoxtMini/internal/privnet"
 	"github.com/hehehai/VoxtMini/internal/providers"
 	"github.com/hehehai/VoxtMini/internal/remote"
+	"github.com/hehehai/VoxtMini/internal/session"
 	"github.com/hehehai/VoxtMini/internal/settings"
 	"github.com/hehehai/VoxtMini/internal/store"
 )
@@ -111,7 +112,7 @@ func TestRemotePage(t *testing.T) {
 	}
 	a.rmDlg.body = `{"thinking":{"type":"enabled"}}`
 	click(t, tt, "Save")
-	if a.rmDlg.open || ring.keys["llm.deepseek"] != "sk-test-123456" {
+	if a.rmDlg.preset != nil || ring.keys["llm.deepseek"] != "sk-test-123456" {
 		t.Fatalf("not saved: %+v %v", a.rmDlg, ring.keys)
 	}
 	p, ok := providers.Setup(a.lib.settings.Get(), providers.LLM, "deepseek")
@@ -155,6 +156,42 @@ func TestRemotePage(t *testing.T) {
 	}
 }
 
+// A probe or save that finishes after Escape must not affect a second
+// draft, even for the same service. Saving invalidates outstanding probes.
+func TestRemoteDialogLateResults(t *testing.T) {
+	a, tt := remoteApp(t, &memKeyring{keys: map[string]string{}})
+	a.navigate(remotePath)
+	a.openProviderDialog(providers.LLM, "deepseek")
+	old := runProviderTest
+	t.Cleanup(func() { runProviderTest = old })
+	runProviderTest = func(_ context.Context, _ providers.Kind, p settings.Provider, env providers.Env) providers.TestResult {
+		if env.Key != "draft" || !p.Enabled {
+			t.Fatal("did not test the draft")
+		}
+		return providers.TestResult{Latency: time.Second}
+	}
+	click(t, tt, "Key for DeepSeek")
+	tt.Type("draft")
+	var pending []func()
+	a.postQueue = func(fn func()) { pending = append(pending, fn) }
+	a.testDialog()
+	a.saveProviderDialog()
+	a.postQueue = nil
+	tt.Key(0, ui.KeyEscape)
+	frames(tt)
+	if a.rmDlg.preset != nil || a.rmDlg.key != "" || len(pending) != 2 {
+		t.Fatalf("Escape left a draft or unexpected posts: %d", len(pending))
+	}
+	a.openProviderDialog(providers.LLM, "deepseek")
+	a.rmDlg.temp = "0.5"
+	pending[1]() // save before the slow probe
+	pending[0]()
+	frames(tt)
+	if a.rmDlg.temp != "0.5" || a.rmDlg.test != nil || a.rmTests["llm.deepseek"] != nil {
+		t.Fatal("late completion replaced the draft or revived its test")
+	}
+}
+
 // TestRemoteSession: a session's resolver opens the chosen remote
 // services (fake servers on loopback) with their keys, and the history
 // names them.
@@ -188,7 +225,7 @@ func TestRemoteSession(t *testing.T) {
 	if err := a.rkeys.Load([]string{"asr.openai", "llm.deepseek"}); err != nil {
 		t.Fatal(err)
 	}
-	svc, err := resolver(a.local)(context.Background(), store.KindTranscribe, a.lib.settings.Get())
+	svc, err := resolver(a.local)(context.Background(), session.ModelNeeds{Kind: store.KindTranscribe, Speech: true}, a.lib.settings.Get())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -210,7 +247,7 @@ func TestRemoteSession(t *testing.T) {
 
 	// Automatic never sends anything away: the local fakes.
 	a.updateSettings(func(s *settings.Settings) { s.Features.Transcribe.ASR, s.Features.Transcribe.LLM = "", "" })
-	svc, err = resolver(a.local)(context.Background(), store.KindTranscribe, a.lib.settings.Get())
+	svc, err = resolver(a.local)(context.Background(), session.ModelNeeds{Kind: store.KindTranscribe, Speech: true}, a.lib.settings.Get())
 	if err != nil || svc.ASRInfo.ID != fakeASRModel.ID || svc.LLMInfo.ID != fakeLLMModel.ID {
 		t.Errorf("automatic %+v %+v %v", svc.ASRInfo, svc.LLMInfo, err)
 	}
@@ -249,7 +286,7 @@ func remoteShots(a *app, save func(string)) {
 	a.openProviderDialog(providers.LLM, "ollama") // a server on Tailscale, the Local Network permission denied
 	a.rmDlg.endpoint = "http://100.88.1.2:11434/v1"
 	denied := &llm.Error{Code: llm.CodeNetwork, Err: fmt.Errorf("dial tcp 100.88.1.2:11434: %w", privnet.ErrLocalNetwork)}
-	a.rmDlg.test = providerTest{res: providers.TestResult{Err: denied, At: time.Unix(1, 0)}}
+	a.rmDlg.test = &providerTest{res: &providers.TestResult{Err: denied, At: time.Unix(1, 0)}}
 	save("remote-dialog-lan")
 	a.rmDlg = providerDialog{}
 	familyOfferShot(a, save) // family_keys_test.go

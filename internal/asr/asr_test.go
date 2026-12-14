@@ -17,6 +17,19 @@ import (
 	"github.com/hehehai/VoxtMini/internal/privnet"
 )
 
+// A 16-bit mono file at 8 kHz, including both size fields and the byte
+// rate (which ReadWAV does not check). The upload must snapshot its PCM.
+func TestPCMUpload(t *testing.T) {
+	req := asr.FileRequest{Audio: []byte{1, 2}, Format: "pcm", SampleRate: 8000}
+	want := []byte("RIFF\x26\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00" +
+		"\x40\x1f\x00\x00\x80\x3e\x00\x00\x02\x00\x10\x00data\x02\x00\x00\x00\x01\x02")
+	body, _ := req.Multipart("audio.wav", "audio/wav", nil, nil)
+	req.Audio[0] = 0
+	if req.FileSize() != len(want) || !bytes.Contains(body, want) {
+		t.Fatalf("upload: %q", body)
+	}
+}
+
 func TestWAVAndFrames(t *testing.T) {
 	pcm := make([]byte, 3200*3+100)
 	for i := range pcm {

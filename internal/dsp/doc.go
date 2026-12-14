@@ -1,7 +1,8 @@
 // Package dsp is the light processing of what a speech model gets of a
 // recording (PCM16 mono, little-endian; 16 kHz in practice): pure Go, no
-// model and no cgo. The recording itself is never changed: every function
-// returns a new slice, and the history keeps the original.
+// model and no cgo. The history keeps the original recording:
+// Process and ProcessFile return new slices, and ProcessInto lets a
+// stream reuse its own buffer.
 //
 // # The chain
 //

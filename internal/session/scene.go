@@ -21,14 +21,11 @@ import (
 	"github.com/hehehai/VoxtMini/internal/store"
 )
 
-// SceneConfig is app enhancement's side of the Manager. Rules and URL are
-// required.
+// SceneConfig is app enhancement's side of the Manager.
 type SceneConfig struct {
-	// Rules returns the groups and whether app enhancement is on (memory
-	// only: it runs as the session starts).
-	Rules func() (appctx.Rules, bool)
-	// IsBrowser reports whether an app is a browser (nil: none is).
-	IsBrowser func(bundleID string) bool
+	// Rules returns the current groups (memory only). The switch and
+	// browser list are already in the settings snapshot taken at Start.
+	Rules func() appctx.Rules
 	// URL reads a browser's front tab's address ("" for none).
 	URL func(ctx context.Context, app proto.App) (string, error)
 	// URLTimeout bounds URL (0: DefaultURLTimeout); without an address in
@@ -61,14 +58,15 @@ func (r *run) startScene() {
 		r.setScene(global, false)
 		return
 	}
-	rules, on := cfg.Rules()
-	if !on {
+	prefs := r.settings.AppEnhancement
+	if !prefs.Enabled {
 		r.setScene(global, true)
 		return
 	}
+	rules := cfg.Rules()
 	feature := string(r.req.Kind)
 	in := appctx.Context{App: target}
-	if cfg.IsBrowser == nil || !cfg.IsBrowser(target.BundleID) || cfg.URL == nil {
+	if cfg.URL == nil || !appctx.IsBrowser(target.BundleID, prefs.Browsers) {
 		r.setScene(appctx.Resolve(rules, in, feature), true)
 		return
 	}

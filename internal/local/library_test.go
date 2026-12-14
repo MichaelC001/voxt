@@ -128,3 +128,26 @@ func TestLibraryDelete(t *testing.T) {
 		t.Errorf("no Unload: %v", err)
 	}
 }
+
+// Opening a selected model should not format every installed model again.
+func TestOpenChosenModel(t *testing.T) {
+	m, _ := openModels(t, models.LLMTranslate, models.LLMFast)
+	var named []string
+	lib := NewLibrary(m, Openers{LLM: func(context.Context, string, string) (Chat, error) {
+		return nil, nil
+	}}, func(id string) string {
+		named = append(named, id)
+		return id
+	})
+	for _, tc := range []struct{ id, want string }{
+		{" " + models.LLMTranslate + " ", models.LLMTranslate},
+		{models.ASRFast, models.LLMFast},
+		{"", models.LLMFast},
+	} {
+		named = nil
+		_, got, err := lib.LLM(t.Context(), tc.id)
+		if err != nil || got.ID != tc.want || len(named) != 1 || named[0] != tc.want {
+			t.Errorf("LLM(%q): %v, %v; named %v", tc.id, got, err, named)
+		}
+	}
+}

@@ -24,8 +24,9 @@ type historyRepo struct {
 	db  *sqlite.DB
 	dir string // the store's audio directory (DefaultAudioDir)
 
-	mu     sync.Mutex
-	custom string // the one SetAudioDir set; "" = dir
+	audioChange sync.Mutex
+	mu          sync.Mutex
+	custom      string // the one SetAudioDir set; "" = dir
 }
 
 // historyColumns are the columns an Entry has, in scanEntry's order.
@@ -115,10 +116,10 @@ func joinDelivery(e store.Entry) string {
 
 // splitDelivery reads joinDelivery's column into e.
 func splitDelivery(e *store.Entry, col string) {
-	parts := strings.SplitN(col, "|", 3)
-	e.Delivery = parts[0]
-	if len(parts) == 3 {
-		e.InsertedBundle, e.InsertedName = parts[1], parts[2]
+	delivery, rest, _ := strings.Cut(col, "|")
+	e.Delivery = delivery
+	if bundle, name, ok := strings.Cut(rest, "|"); ok {
+		e.InsertedBundle, e.InsertedName = bundle, name
 	}
 }
 
@@ -149,11 +150,11 @@ func joinCorrections(cs []store.Correction) string {
 // splitCorrections reads joinCorrections's column (nil for none or a
 // column it cannot read).
 func splitCorrections(v any) []store.Correction {
-	var cs []store.Correction
-	if b := asBytes(v); len(b) > 0 && json.Unmarshal(b, &cs) != nil {
+	if v == "" {
 		return nil
 	}
-	if len(cs) == 0 {
+	var cs []store.Correction
+	if json.Unmarshal(asBytes(v), &cs) != nil || len(cs) == 0 {
 		return nil
 	}
 	return cs
@@ -211,15 +212,12 @@ func (r *historyRepo) List(ctx context.Context, q store.HistoryQuery) ([]store.E
 	}
 	sql += ` ORDER BY created_at DESC, id DESC`
 	sql, args = page(sql, args, q.Limit, q.Offset)
-	rows, err := r.db.Query(ctx, sql, args...)
-	if err != nil {
-		return nil, wrap("history", err)
-	}
-	out := make([]store.Entry, 0, len(rows.Values))
-	for _, row := range rows.Values {
-		out = append(out, scanEntry(row))
-	}
-	return out, nil
+	return queryList(ctx, r.db, "history", scanEntry, sql, args...)
+}
+
+func (r *historyRepo) AudioNames(ctx context.Context) ([]string, error) {
+	const sql = `SELECT audio FROM history WHERE audio != '' ORDER BY created_at DESC, id DESC`
+	return queryList(ctx, r.db, "history", func(row []any) string { return asString(row[0]) }, sql)
 }
 
 // Delete removes the row, then the audio file (a missing file is fine).
@@ -235,39 +233,8 @@ func (r *historyRepo) Delete(ctx context.Context, id string) error {
 }
 
 func (r *historyRepo) DeleteAll(ctx context.Context, kind store.Kind) (int, error) {
-	sql, args := `DELETE FROM history RETURNING audio`, []any(nil)
 	if kind != "" {
-		sql, args = `DELETE FROM history WHERE kind = ? RETURNING audio`, []any{string(kind)}
+		return r.deleteEntries(ctx, "history", ` WHERE kind = ?`, string(kind))
 	}
-	rows, err := r.db.Query(ctx, sql, args...)
-	if err != nil {
-		return 0, wrap("history", err)
-	}
-	err = r.removeAudios(rows.Values)
-	r.compact(ctx, len(rows.Values)) // history_retention.go
-	return len(rows.Values), err
-}
-
-func (r *historyRepo) ExpireAudio(ctx context.Context, now time.Time) (int, error) {
-	// RETURNING gives the new values: the names first, then one guarded
-	// update a row (a recording retried meanwhile stays).
-	rows, err := r.db.Query(ctx, `SELECT seq, audio FROM history WHERE audio != '' AND audio_until > 0 AND audio_until <= ?`, now.UnixMilli())
-	if err != nil || len(rows.Values) == 0 {
-		return 0, wrap("history audio", err)
-	}
-	stmts := make([]sqlite.Statement, 0, len(rows.Values))
-	for _, row := range rows.Values {
-		stmts = append(stmts, sqlite.Statement{SQL: `UPDATE history SET audio = '', audio_until = 0 WHERE seq = ? AND audio = ? AND audio_until > 0`, Args: []any{row[0], row[1]}})
-	}
-	res, err := r.db.Transaction(ctx, stmts)
-	if err != nil {
-		return 0, wrap("history audio", err)
-	}
-	var gone [][]any
-	for i, x := range res {
-		if x.Changes > 0 {
-			gone = append(gone, []any{rows.Values[i][1]})
-		}
-	}
-	return len(gone), r.removeAudios(gone)
+	return r.deleteEntries(ctx, "history", "")
 }

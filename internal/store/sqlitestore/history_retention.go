@@ -15,10 +15,16 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/egoist/mygo/plugins/sqlite"
 	"github.com/hehehai/VoxtMini/internal/store"
 )
+
+func (r *historyRepo) LockAudioChange() func() {
+	r.audioChange.Lock()
+	return r.audioChange.Unlock
+}
 
 func (r *historyRepo) DefaultAudioDir() string { return r.dir }
 
@@ -80,24 +86,41 @@ func (r *historyRepo) removeAudios(rows [][]any) error {
 }
 
 func (r *historyRepo) DeleteAudio(ctx context.Context) (int, error) {
-	// The names first, then one guarded update a row, in one transaction:
-	// a recording kept in between (a new entry, or one that changed) stays.
-	rows, err := r.db.Query(ctx, `SELECT seq, audio FROM history WHERE audio != ''`)
+	return r.clearAudio(ctx, nil)
+}
+
+func (r *historyRepo) ExpireAudio(ctx context.Context, now time.Time) (int, error) {
+	return r.clearAudio(ctx, &now)
+}
+
+// RETURNING gives the new values: read the names first, then one guarded
+// update per row in a transaction. Keep new or changed recordings and, on
+// expiry, ones made permanent by a retry in the meantime.
+func (r *historyRepo) clearAudio(ctx context.Context, expire *time.Time) (int, error) {
+	selectSQL := `SELECT seq, audio FROM history WHERE audio != ''`
+	updateSQL := `UPDATE history SET audio = '', audio_until = 0 WHERE seq = ? AND audio = ?`
+	var args []any
+	if expire != nil {
+		selectSQL += ` AND audio_until > 0 AND audio_until <= ?`
+		args = []any{expire.UnixMilli()}
+		updateSQL += ` AND audio_until > 0`
+	}
+	rows, err := r.db.Query(ctx, selectSQL, args...)
 	if err != nil || len(rows.Values) == 0 {
 		return 0, wrap("history audio", err)
 	}
 	stmts := make([]sqlite.Statement, 0, len(rows.Values))
 	for _, row := range rows.Values {
-		stmts = append(stmts, sqlite.Statement{SQL: `UPDATE history SET audio = '', audio_until = 0 WHERE seq = ? AND audio = ?`, Args: []any{row[0], row[1]}})
+		stmts = append(stmts, sqlite.Statement{SQL: updateSQL, Args: row})
 	}
 	res, err := r.db.Transaction(ctx, stmts)
 	if err != nil {
 		return 0, wrap("history audio", err)
 	}
-	var gone [][]any
+	gone := rows.Values[:0]
 	for i, x := range res {
 		if x.Changes > 0 {
-			gone = append(gone, []any{rows.Values[i][1]})
+			gone = append(gone, rows.Values[i][1:])
 		}
 	}
 	return len(gone), r.removeAudios(gone)
@@ -126,9 +149,13 @@ func (r *historyRepo) Prune(ctx context.Context, rt store.Retention) (int, error
 	if cond == "" {
 		return 0, nil
 	}
-	rows, err := r.db.Query(ctx, `DELETE FROM history WHERE `+cond+` RETURNING audio`, args...)
+	return r.deleteEntries(ctx, "history clean-up", ` WHERE `+cond, args...)
+}
+
+func (r *historyRepo) deleteEntries(ctx context.Context, what, where string, args ...any) (int, error) {
+	rows, err := r.db.Query(ctx, `DELETE FROM history`+where+` RETURNING audio`, args...)
 	if err != nil {
-		return 0, wrap("history clean-up", err)
+		return 0, wrap(what, err)
 	}
 	err = r.removeAudios(rows.Values)
 	r.compact(ctx, len(rows.Values))

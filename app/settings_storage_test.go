@@ -70,3 +70,19 @@ func TestStorageModels(t *testing.T) {
 		t.Errorf("no reset: %v", err)
 	}
 }
+
+func TestStorageResetCancel(t *testing.T) {
+	a, _, tt := newTestApp(t)
+	a.navigate("/settings/storage")
+	frames(tt)
+	for _, which := range []string{"settings", "everything"} {
+		a.resetAsk = which
+		a.bump()
+		frames(tt)
+		click(t, tt, "Cancel")
+		frames(tt)
+		if a.resetAsk != "" || !a.settingsOpen {
+			t.Fatalf("cancel %s: reset=%q settings=%t", which, a.resetAsk, a.settingsOpen)
+		}
+	}
+}

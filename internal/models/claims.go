@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 
 	fammodels "github.com/hehehai/actnowkit/models"
@@ -122,7 +123,13 @@ func (m *Manager) Import(ctx context.Context, backup bool) (n int, bytes int64, 
 			bytes += r.Linked + r.Copied
 		}
 	}
-	m.Refresh()
+	// Already handled refs produce no results on subsequent launches.
+	// Only rescan if Import tried something: even "present" can restore a
+	// claim, and an error can leave a partial import. The app still does
+	// a full Refresh after discovering the other apps.
+	if len(res) != 0 || err != nil {
+		m.Refresh()
+	}
 	return n, bytes, err
 }
 
@@ -133,7 +140,7 @@ func (m *Manager) claim(ctx context.Context, origin string, ids []string) error 
 		if !ok {
 			continue
 		}
-		if rev, _ := find(m.store.Hub, mod); rev != "" {
+		if rev := find(m.store.Hub, mod); rev != "" {
 			claims = append(claims, mod.Claim(rev, origin))
 			claims = append(claims, mod.AuxClaims(origin)...)
 		}
@@ -159,36 +166,75 @@ func (m *Manager) EnsureClaimed(ctx context.Context, id string) error {
 // Found is a model of the catalogue already on this Mac, for the setup
 // guide's reuse card: who installed it (other apps' names, "" none).
 type Found struct {
-	ID    string
-	Bytes int64
-	By    []string
+	ID       string
+	Bytes    int64
+	By       []string
+	revision string // the snapshot the survey found (Refresh)
 }
 
 // Survey lists which of ids are on disk, and which other apps claim them
 // (family spec §7.10.1). Off the main thread.
 func (m *Manager) Survey(ids ...string) []Found {
-	var want []fammodels.Claim
-	byRef := map[fammodels.Ref]string{}
+	var list []Model
 	for _, id := range ids {
-		mod, ok := m.Lookup(id)
-		if !ok {
-			continue
-		}
-		if rev, _ := find(m.store.Hub, mod); rev != "" {
-			c := mod.Claim(rev, "")
-			want = append(want, c)
-			byRef[c.Ref()] = id
+		if mod, ok := m.Lookup(id); ok {
+			list = append(list, mod)
 		}
 	}
+	survey, _ := m.survey(list)
 	var out []Found
+	for _, id := range ids {
+		if f, ok := survey[id]; ok {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// mayExist only rules out a missing directory. Leave every other case
+// (including errors) to the family's checks.
+func mayExist(dir string) bool {
+	_, err := os.Stat(dir)
+	return !os.IsNotExist(err)
+}
+
+// survey uses the family's disk check for both discovery and Refresh.
+// Most repos are absent. Check once per model, not once per accepted
+// revision and again for partial downloads. Don't cache across refreshes.
+func (m *Manager) survey(list []Model) (found map[string]Found, repos map[string]bool) {
+	repos = map[string]bool{}
+	var want []fammodels.Claim
+	for _, mod := range list {
+		if !mayExist(fammodels.RepoDir(m.store.Hub, mod.Repo)) {
+			continue
+		}
+		repos[mod.ID] = true
+		want = append(want, mod.Claim("", ""))
+		for _, rev := range mod.Accept {
+			want = append(want, mod.Claim(rev, ""))
+		}
+	}
+	if len(want) == 0 {
+		return nil, repos
+	}
+	// Survey returns installed snapshots in request order: pinned first.
+	found = map[string]Found{}
 	for _, f := range m.store.Survey(want...) {
-		x := Found{ID: byRef[f.Want.Ref()], Bytes: f.Status.Bytes}
+		id := f.Want.Model
+		if _, ok := found[id]; ok {
+			continue
+		}
+		mod, _ := m.Lookup(id)
+		if !auxInstalled(m.store.Hub, mod) {
+			continue
+		}
+		x := Found{ID: id, revision: f.Want.Revision, Bytes: f.Status.Bytes}
 		for _, u := range f.By {
 			x.By = append(x.By, u.Name)
 		}
-		out = append(out, x)
+		found[id] = x
 	}
-	return out
+	return found, repos
 }
 
 // Usage is the disk space of VoxtMini's claimed models: only VoxtMini's,

@@ -8,8 +8,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/hehehai/VoxtMini/internal/asr"
 )
@@ -261,30 +259,7 @@ func (t *rtTranscript) String() string {
 		}
 	}
 	t.mu.Unlock()
-	return joinText(parts)
-}
-
-// joinText joins segments with a space between spaced scripts (Latin,
-// Cyrillic…) and directly where either side is CJK or full-width
-// punctuation.
-func joinText(parts []string) string {
-	var b strings.Builder
-	for i, p := range parts {
-		if i > 0 {
-			last, _ := utf8.DecodeLastRuneInString(b.String())
-			first, _ := utf8.DecodeRuneInString(p)
-			if !wide(last) && !wide(first) && !unicode.IsSpace(last) {
-				b.WriteByte(' ')
-			}
-		}
-		b.WriteString(p)
-	}
-	return b.String()
-}
-
-func wide(r rune) bool {
-	return unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana, unicode.Hangul, unicode.Thai, unicode.Lao, unicode.Khmer, unicode.Myanmar) ||
-		(r >= 0x3000 && r <= 0x303F) || (r >= 0xFF00 && r <= 0xFFEF)
+	return asr.JoinText(parts)
 }
 
 // resampler is a stateful linear PCM16LE mono resampler (used for

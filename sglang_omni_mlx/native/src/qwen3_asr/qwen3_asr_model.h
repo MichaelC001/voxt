@@ -3,6 +3,7 @@
 #pragma once
 
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -22,6 +23,14 @@ struct AudioEncoderConfig {
   int n_window_infer = 0;
 };
 
+// One segment of one model, used only on the transcription worker. The
+// encoder layers see one batch of full windows and, separately, the tail.
+struct EncodedWindows {
+  mlx::core::array input;
+  mlx::core::array output;
+};
+using AudioWindowCache = std::optional<EncodedWindows>;
+
 class Qwen3ASR {
 public:
   // Builds the model from an MLX checkpoint directory; layers stored with
@@ -30,7 +39,8 @@ public:
 
   // [mel_bins, frames] to [audio_tokens, output_dim].
   mlx::core::array EncodeAudio(const mlx::core::array &mel,
-                               AudioLayout layout) const;
+                               AudioLayout layout,
+                               AudioWindowCache *windows = nullptr) const;
   // Token ids [1, length] to embeddings [1, length, hidden].
   mlx::core::array EmbedTokens(const mlx::core::array &ids) const;
   // Logits for the last position only, [vocab].

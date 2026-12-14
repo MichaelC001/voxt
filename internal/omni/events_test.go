@@ -3,6 +3,8 @@ package omni
 import (
 	"context"
 	"fmt"
+	"os"
+	"os/exec"
 	"slices"
 	"strings"
 	"sync"
@@ -154,4 +156,23 @@ func TestModelEventsEnds(t *testing.T) {
 			t.Errorf("BeforeLoad %v", got)
 		}
 	})
+}
+
+// Process exit wakes both the request's transport error path and watch.
+// Make the last lease release win that race, without scheduling a process.
+func TestExitBeforeLastRelease(t *testing.T) {
+	var got []resident.Kind
+	rt := &Runtime{cfg: Config{Log: func(string, string) {}}, events: resident.NewQueue(func(ev resident.Event) { got = append(got, ev.Kind) })}
+	rt.idle.Store(-1)
+	p := &process{cmd: &exec.Cmd{Process: &os.Process{Pid: 42}}, exited: make(chan struct{}), tail: &tail{}}
+	s := newServer(rt, Spec{ID: ASRFast}, "")
+	s.proc, s.loaded, s.leases = p, p, 1
+	s.report()
+	close(p.exited)
+	s.unlease(p)
+	s.watch(p)
+	rt.events.Flush()
+	if !slices.Equal(got, []resident.Kind{resident.Loaded, resident.Unloaded}) {
+		t.Fatalf("model events: %v", got)
+	}
 }

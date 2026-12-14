@@ -283,31 +283,15 @@ func (a *app) audioSettings() {
 	f := &a.settingsForm
 	sum := summary(onOff(i18n.T("Skip silence"), f.skipSilence), onOff(i18n.T("Optimize sound"), f.cleanSound), onOff(i18n.T("Mute while recording"), f.muteOutput))
 	advanced(bindSig(a, &f.audioAdvanced), sum, func() {
-		settingRow("audio-silence", i18n.T("Skip silence"), i18n.T("Recognition skips pauses; the history keeps the whole recording."), func() {
-			sig := bindSig(a, &f.skipSilence)
-			ui.Switch(sig, "").Key("audio-silence-switch").Label(i18n.T("Skip silence")).OnChange(func() {
-				f.skipSilence = sig.Peek()
-				off := !f.skipSilence
-				a.updateSettings(func(s *settings.Settings) { s.Audio.VAD.Off = off })
+		a.switchRow("audio-silence", i18n.T("Skip silence"), i18n.T("Recognition skips pauses; the history keeps the whole recording."),
+			&f.skipSilence, func(s *settings.Settings, on bool) { s.Audio.VAD.Off = !on })
+		a.switchRow("audio-clean", i18n.T("Optimize sound"), i18n.T("Filters hum and evens the volume for recognition; the history keeps the original."),
+			&f.cleanSound, func(s *settings.Settings, on bool) { s.Audio.Clean.Off = !on })
+		a.switchRow("audio-mute", i18n.T("Mute system audio while recording"), i18n.T("Some devices cannot be muted by software."),
+			&f.muteOutput, func(s *settings.Settings, on bool) { s.Audio.MuteOutput = &on }).
+			OnChange(func() {
+				a.muteSettingChanged(f.muteOutput) // mute_link.go: off during a recording gives the output back now
 			})
-		})
-		settingRow("audio-clean", i18n.T("Optimize sound"), i18n.T("Filters hum and evens the volume for recognition; the history keeps the original."), func() {
-			sig := bindSig(a, &f.cleanSound)
-			ui.Switch(sig, "").Key("audio-clean-switch").Label(i18n.T("Optimize sound")).OnChange(func() {
-				f.cleanSound = sig.Peek()
-				off := !f.cleanSound
-				a.updateSettings(func(s *settings.Settings) { s.Audio.Clean.Off = off })
-			})
-		})
-		settingRow("audio-mute", i18n.T("Mute system audio while recording"), i18n.T("Some devices cannot be muted by software."), func() {
-			sig := bindSig(a, &f.muteOutput)
-			ui.Switch(sig, "").Key("audio-mute-switch").Label(i18n.T("Mute system audio while recording")).OnChange(func() {
-				on := sig.Peek()
-				f.muteOutput = on
-				a.updateSettings(func(s *settings.Settings) { s.Audio.MuteOutput = &on })
-				a.muteSettingChanged(on) // mute_link.go: off during a recording gives the output back now
-			})
-		})
 	}).Key("audio-advanced")
 }
 

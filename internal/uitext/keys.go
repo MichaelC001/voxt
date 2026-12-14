@@ -162,18 +162,20 @@ func HotkeyProblemText(p hotkey.Problem) string {
 	return ""
 }
 
-// HotkeyProblems are the problems to show under feature's bindings, by
-// index: its own, and the conflicts reported on another feature's
-// binding that clash with it.
-func HotkeyProblems(f settings.Features, feature string) map[int][]string {
-	out := map[int][]string{}
+// HotkeyProblems groups warnings by feature and binding index in one check.
+// Show cross-feature clashes on both bindings, naming the opposite feature.
+func HotkeyProblems(f settings.Features) map[string]map[int][]string {
+	out := map[string]map[int][]string{}
+	add := func(feature string, i int, text string) {
+		if out[feature] == nil {
+			out[feature] = map[int][]string{}
+		}
+		out[feature][i] = append(out[feature][i], text)
+	}
 	for _, p := range hotkey.Check(f) {
-		switch {
-		case p.Feature == feature:
-			out[p.Index] = append(out[p.Index], HotkeyProblemText(p))
-		case p.Code == hotkey.ProblemConflict && p.Other == feature:
-			out[p.OtherIndex] = append(out[p.OtherIndex],
-				i18n.T("%s has the same keys and trigger: only one of them works.", FeatureTitle(p.Feature)))
+		add(p.Feature, p.Index, HotkeyProblemText(p))
+		if p.Code == hotkey.ProblemConflict {
+			add(p.Other, p.OtherIndex, HotkeyProblemText(hotkey.Problem{Code: p.Code, Other: p.Feature}))
 		}
 	}
 	return out

@@ -62,10 +62,9 @@ func fillCard() ui.Element {
 	return ui.Column().Style(s.Padding(px(t, sp4)), s.Gap(px(t, sp3)), s.Radius(px(t, radiusCard)), s.Background(tok(t).Subtle))
 }
 
-// collapsible is a section that folds: a header row (chevron, title, and
-// what trailing adds on the right, as a summary) that opens and closes
-// it, and fn below it while open.
-func collapsible(title string, open *ui.Signal[bool], trailing, fn func()) ui.Element {
+// foldSection owns the common trigger, animated chevron and panel.
+// Its header decides which text should shrink first.
+func foldSection(title string, open *ui.Signal[bool], header, body func()) ui.Element {
 	c := ui.Current()
 	t := curTheme(c)
 	k := tok(t)
@@ -90,17 +89,26 @@ func collapsible(title string, open *ui.Signal[bool], trailing, fn func()) ui.El
 					return 0
 				}),
 			)
-			ui.Text(title).Style(s.FontWeight(600), s.SingleLine(true), s.Ellipsis("…"), s.MinWidth(0), s.Grow(1))
-			if trailing != nil {
-				trailing()
-			}
+			header()
 		})
 		parts.Panel(func(p ui.Element) {
 			p.Style(s.Gap(px(t, sp3)), s.Padding(px(t, sp2), px(t, 4), px(t, 4)))
-			fn()
+			body()
 		})
 	})
 	return root
+}
+
+// collapsible is a section that folds: a header row (chevron, title, and
+// what trailing adds on the right, as a summary) that opens and closes
+// it, and fn below it while open.
+func collapsible(title string, open *ui.Signal[bool], trailing, fn func()) ui.Element {
+	return foldSection(title, open, func() {
+		ui.Text(title).Style(s.FontWeight(600), s.SingleLine(true), s.Ellipsis("…"), s.MinWidth(0), s.Grow(1))
+		if trailing != nil {
+			trailing()
+		}
+	}, fn)
 }
 
 // advanced is the fold a page keeps its less used settings in (Inboxly's
@@ -112,41 +120,15 @@ func advanced(open *ui.Signal[bool], summary string, body func()) ui.Element {
 	t := curTheme(c)
 	k := tok(t)
 	title := i18n.T("Advanced")
-	root := ui.Column().Style(s.NoShrink(true))
-	root.Children(func() {
-		parts := ui.CollapsibleBase(open)
-		tr := parts.Trigger.Style(
-			s.Gap(px(t, sp2)),
-			s.Align(s.Center),
-			s.Padding(px(t, 6), px(t, 4)),
-			s.Radius(px(t, radiusControl)),
-			s.Hover(s.Background(k.Hover)),
-		).Label(title)
-		tr.Children(func() {
-			ui.Icon(icons.AltArrowRight.Linear).Style(
-				s.Width(px(t, 14)), s.Height(px(t, 14)),
-				s.TextColor(k.Text2),
-				s.Rotate(func() float32 {
-					if open.Get() {
-						return 90
-					}
-					return 0
-				}),
-			)
-			// The title keeps its room; the summary is cut first.
-			ui.Text(title).Style(s.FontWeight(600), s.SingleLine(true), s.NoShrink(true))
-			ui.Show(func() bool { return !open.Get() && summary != "" }, func() {
-				truncText(summary).Style(s.FontSize(px(t, fsCaption)), s.TextColor(k.Text3), s.Shrink(1), s.Grow(1))
-			}, func() {
-				ui.Box().Style(s.Grow(1))
-			})
+	return foldSection(title, open, func() {
+		// The title keeps its room; the summary is cut first.
+		ui.Text(title).Style(s.FontWeight(600), s.SingleLine(true), s.NoShrink(true))
+		ui.Show(func() bool { return !open.Get() && summary != "" }, func() {
+			truncText(summary).Style(s.FontSize(px(t, fsCaption)), s.TextColor(k.Text3), s.Shrink(1), s.Grow(1))
+		}, func() {
+			ui.Box().Style(s.Grow(1))
 		})
-		parts.Panel(func(p ui.Element) {
-			p.Style(s.Gap(px(t, sp3)), s.Padding(px(t, sp2), px(t, 4), px(t, 4)))
-			body()
-		})
-	})
-	return root
+	}, body)
 }
 
 // summary joins an Advanced summary's parts with " · ", leaving out the

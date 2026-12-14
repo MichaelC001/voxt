@@ -2,6 +2,37 @@
 import XCTest
 
 final class CaptureConfigChangePolicyTests: XCTestCase {
+    func testInputDeviceProbesOnlyCandidates() {
+        let devices: [UInt32] = [11, 22, 33, 44]
+        let uids: [UInt32: String] = [11: "speaker", 22: "USB", 33: "builtin", 44: "headset"]
+        var reads: [UInt32] = []
+        var probes: [UInt32] = []
+        func resolve(_ requested: String?, defaultID: UInt32 = 33) -> UInt32? {
+            reads = []
+            probes = []
+            return CaptureConfigChangePolicy.inputDevice(
+                requestedUID: requested, devices: devices, defaultDevice: defaultID,
+                uid: { reads.append($0); return uids[$0] }, hasInput: { probes.append($0); return $0 != 11 }
+            )
+        }
+
+        XCTAssertEqual(resolve(nil), 33)
+        XCTAssertEqual(reads, [])
+        XCTAssertEqual(probes, [33])
+        XCTAssertEqual(resolve("USB"), 22)
+        XCTAssertEqual(reads, [11, 22])
+        XCTAssertEqual(probes, [22])
+        XCTAssertNil(resolve("gone")) // leave fallback to the caller's priority order
+        XCTAssertEqual(probes, [])
+        XCTAssertNil(resolve("speaker"))
+        XCTAssertEqual(probes, [11])
+        XCTAssertNil(resolve(nil, defaultID: 11))
+        XCTAssertNil(resolve(nil, defaultID: 99)) // stale default after unplugging
+        XCTAssertEqual(probes, [])
+        XCTAssertNil(resolve(nil, defaultID: 0))
+        XCTAssertEqual(resolve(nil, defaultID: 44), 44)
+    }
+
     func testShouldSetCurrentDeviceSkipsDefault() {
         // Requesting the default input never needs CurrentDevice.
         XCTAssertFalse(CaptureConfigChangePolicy.shouldSetCurrentDevice(requestedUID: nil, resolvedDevice: 42, defaultDevice: 42))

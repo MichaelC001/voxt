@@ -40,22 +40,11 @@ func (a *app) recordingSettings() {
 	t := curTheme(c)
 	f := &a.settingsForm
 	sectionTitle(i18n.T("While recording"))
-	settingRow("esc-cancels", i18n.T("Escape cancels"), "", func() {
-		sig := bindSig(a, &f.escCancels)
-		ui.Switch(sig, "").Key("esc-cancels-switch").Label(i18n.T("Escape cancels")).OnChange(func() {
-			f.escCancels = sig.Peek()
-			off := !f.escCancels
-			a.updateSettings(func(s *settings.Settings) { s.Features.EscapeOff = off })
-		})
-	})
-	settingRow("end-command", i18n.T("Voice end command"), i18n.T("Say it, then pause: the recording stops and the word is left out. Stopping by itself needs a speech model with live text (not Whisper)."), func() {
-		sig := bindSig(a, &f.endCommand)
-		ui.Switch(sig, "").Key("end-command-switch").Label(i18n.T("Voice end command")).OnChange(func() {
-			on := sig.Peek()
-			f.endCommand = on
-			a.updateSettings(func(s *settings.Settings) { s.Features.EndCommand.On = on })
-		})
-	})
+	a.switchRow("esc-cancels", i18n.T("Escape cancels"), "",
+		&f.escCancels, func(s *settings.Settings, on bool) { s.Features.EscapeOff = !on })
+	a.switchRow("end-command", i18n.T("Voice end command"),
+		i18n.T("Say it, then pause: the recording stops and the word is left out. Stopping by itself needs a speech model with live text (not Whisper)."),
+		&f.endCommand, func(s *settings.Settings, on bool) { s.Features.EndCommand.On = on })
 	if !f.endCommand {
 		return
 	}

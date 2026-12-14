@@ -189,14 +189,14 @@ func panelToggle(ic icons.Icon, shown bool, tip string) ui.Element {
 // moreMenu is the "⋯" overflow menu of a view, a card or a row: the
 // secondary actions that do not need a button of their own.
 //
-//	moreMenu("", func(m *ui.Menu) {
+//	a.moreMenu("", func(m *ui.Menu) {
 //		m.Item(i18n.T("Show in Finder")).OnClick(func() { … })
 //	}).Key("entry-more")
-func moreMenu(tip string, build func(m *ui.Menu)) ui.Element {
+func (a *app) moreMenu(tip string, build func(m *ui.Menu)) ui.Element {
 	if tip == "" {
 		tip = i18n.T("More actions")
 	}
-	return iconButton(icons.MenuDots, tip).Menu(build)
+	return iconButton(icons.MenuDots, tip).Menu(a.popupMenu(build))
 }
 
 // playButton is the round ink play button of a recording: Pause

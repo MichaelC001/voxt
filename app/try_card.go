@@ -173,7 +173,7 @@ func (a *app) tryRecording(p string, s session.Snapshot) {
 		// The time moves on by itself, four times a second.
 		ui.Dynamic(func() {
 			_ = a.liveRev.Get()
-			a.tickWhile(250*time.Millisecond, a.sess.State == session.Recording)
+			a.tickWhile(250*time.Millisecond, !a.winAway && a.sess.State == session.Recording)
 		})
 	})
 	ui.Dynamic(func() {

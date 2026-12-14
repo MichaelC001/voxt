@@ -64,19 +64,6 @@ func (a *app) logsFollow(o *logListView, lines []core.LogEntry) {
 	if len(lines) == 0 {
 		return
 	}
-	for i := range a.logSel.rows {
-		b := a.logSel.rows[i].el.Bounds()
-		if b.H <= 0 {
-			continue
-		}
-		o.rowH = b.H
-		if i+1 < len(a.logSel.rows) {
-			if next := a.logSel.rows[i+1].el.Bounds(); next.H > 0 && next.Y > b.Y {
-				o.rowH = next.Y - b.Y
-			}
-		}
-		break
-	}
 	rowH := o.rowH
 	if rowH <= 0 {
 		rowH = px(curTheme(ui.Current()), 16)
@@ -105,6 +92,31 @@ func (a *app) logsFollow(o *logListView, lines []core.LogEntry) {
 	o.lastTop = newest
 }
 
+// watchLogRows records the stride of the list on screen, not the rows
+// of a previous list when building its replacement. TrackScroll publishes
+// the scroll position after layout, when the virtual rows have bounds.
+func (a *app) watchLogRows(o *logListView) {
+	st := o.scrollState()
+	ui.Effect(func() {
+		if st.Y() <= logAtTop {
+			return
+		}
+		for i := range a.logSel.rows {
+			b := a.logSel.rows[i].el.Bounds()
+			if b.H <= 0 {
+				continue
+			}
+			o.rowH = b.H
+			if i+1 < len(a.logSel.rows) {
+				if next := a.logSel.rows[i+1].el.Bounds(); next.H > 0 && next.Y > b.Y {
+					o.rowH = next.Y - b.Y
+				}
+			}
+			break
+		}
+	})
+}
+
 // newLines is how many lines came since the list last showed its top.
 func newLines(o *logListView, lines []core.LogEntry) int {
 	n := 0
@@ -123,6 +135,7 @@ func newLines(o *logListView, lines []core.LogEntry) int {
 func (a *app) newLinesPill(o *logListView, lines []core.LogEntry) {
 	c := ui.Current()
 	st := o.scrollState()
+	a.watchLogRows(o)
 	ui.Dynamic(func() {
 		if st.Y() <= logAtTop {
 			if len(lines) > 0 && lines[0].Seq > o.seen {

@@ -43,7 +43,7 @@ VoxtMini.app/Contents/Helpers/voxtmini-mcp   ← 独立轻量二进制（约 3�
 - Inboxly 在实测中发现，ChatGPT/Codex 每个对话会同时拉起约 10 个 MCP 桥进程；如果桥是主程序本身，每个进程会占用完整的 Go + UI 运行时内存，而独立的 `voxtmini-mcp` 只导入极少依赖，体积仅几 MB，内存开销极低。
 - 放在 `Contents/Helpers/voxtmini-mcp`，随主 App 一同签名公证，不需要额外沙盒权限。
 - **不开 TCP 端口、不需要 Bearer 令牌**：通过 Unix 套接字文件权限（0600 / 目录 0700）和内核对端进程校验（`LOCAL_PEERPID` / 签名 Team ID）识别连接来源。
-- **自动拉起 App**：客户端连进来时，桥先读数据目录的 `run/mcp.json`（无需开 SQLite）。若开关已开启但 VoxtMini 未运行，则 `open -g -b dev.hehehai.voxtmini` 后台拉起并等待套接字就绪（最多 45 秒）；若开关关闭，桥直接返回清晰的 JSON-RPC 错误，提示用户去设置页开启。
+- **自动拉起 App**：客户端连进来时，桥先读数据目录的 `run/mcp.json`（无需开 SQLite）。若开关已开启但 VoxtMini 未运行，则 `open -g --env VOXTMINI_BACKGROUND=1 -b dev.hehehai.voxtmini` 后台拉起并等待套接字就绪（最多 45 秒）；若开关关闭，桥直接返回清晰的 JSON-RPC 错误，提示用户去设置页开启。
 - **协议兼容**：使用 `github.com/modelcontextprotocol/go-sdk`，同时兼容 MCP 2026-07-28（无状态 `server/discover`）与 2025-11-25（`initialize` 握手）。
 
 ---
@@ -207,7 +207,8 @@ URL Scheme 的局限是**没有返回值**（不知道是否触发成功、用�
    - `toggle`：空闲 → 开始录音；正在录音（同功能）→ 停止并处理；正在处理中 → 忽略并返回 `busy`。
    - `start`：空闲 → 开始录音；已在录音/处理 → 返回 `busy`（避免硬件按键抖动触发两次）。
    - `stop`：正在录音 → 停止并处理；空闲 → 幂等返回 `idle`。
-   - `cancel`：正在录音/处理 → 取消；空闲 → 幂等返回 `idle`。
+   - `cancel`：录音、处理或检查焦点时可取消，不粘贴、不写历史；已开始粘贴、复制或提交最终记录时返回错误，不能撤回。没有活动会话时幂等返回当前状态。
+   - `--wait`：识别成功不代表交付成功。只有已插入或按要求成功复制时 `delivered` 才为真；仅展示卡片或复制失败时不标记为已交付。
    - **防抖**：对同一 `source` 在 200ms 内的重复 `toggle` 自动去重，防止硬件微动开关抖动。
 
 ---

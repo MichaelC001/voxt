@@ -5,9 +5,7 @@
 # VoxtMini.app/Contents/Resources/omni/bin/ (go tool mygo build, mygo dev):
 # qwen3_asr_server (Qwen3-ASR and, with --model-kind silero_vad, Silero
 # VAD), whisper_server (Whisper), MLX's libraries and mlx.metallib, which
-# MLX loads from beside its library. The build makes the other families'
-# servers too; VoxtMini has no model for them (its catalogue keeps only
-# models that speak English, Chinese and Japanese), so they stay out.
+# MLX loads from beside its library.
 # mygo build signs the binaries and libraries with the app (they
 # keep the hardened runtime of a real identity); the metallib is a
 # resource the app's signature seals.
@@ -61,7 +59,7 @@ export MACOSX_DEPLOYMENT_TARGET
 
 log="$WORK/build.log"
 echo "building the Omni runtime from $NATIVE (log: $log)"
-if ! bash "$NATIVE/scripts/build_runtime.sh" "$WORK/runtime" "$WORK/work" >"$log" 2>&1; then
+if ! OMNI_BUILD_PARITY_TOOLS=OFF bash "$NATIVE/scripts/build_runtime.sh" "$WORK/runtime" "$WORK/work" >"$log" 2>&1; then
   tail -40 "$log" >&2
   echo "build_runtime.sh failed" >&2
   exit 1

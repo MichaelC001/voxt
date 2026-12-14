@@ -95,6 +95,28 @@ func TestAuxDownload(t *testing.T) {
 	}
 }
 
+// Refresh still counts partial downloads in either repo, even when
+// there is no main repo yet. Neither implies an installed snapshot.
+func TestRefreshPartialRepos(t *testing.T) {
+	e, _ := newAuxEnv(t)
+	for _, repo := range []conformance.Repo{repoTok, repoW1} {
+		dir := filepath.Join(fammodels.RepoDir(e.fx.Hub, repo.Ref.Repo), "blobs")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "a.incomplete"), []byte("abc"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e.m.Refresh()
+	// Both models need the tokenizer; only w1 has a main repo.
+	for id, want := range map[string]int64{"w1": 6, "w2": 3} {
+		if s := e.m.Status(id); s.Done != want || s.OnDisk || s.Installed {
+			t.Errorf("%s: %+v, want %d partial bytes", id, s, want)
+		}
+	}
+}
+
 // TestAuxInstalled: the model without its tokenizer is not installed (a
 // download completes it); a model on disk with it, claimed by nobody, is
 // VoxtMini's when used, tokenizer included.

@@ -32,9 +32,6 @@ QUALITY_GROUPS = {
     "cer_zh": lambda clip: clip["lang"] == "zh",
     "mer_mixed": lambda clip: clip["stratum"] == "mixed",
 }
-# MOSS-Transcribe-Diarize tags: timestamps, speaker labels and acoustic events,
-# which Voxt's plain-text rendering drops before the text is shown.
-MOSS_TAG = re.compile(r"\[\d+(?:[.,]\d+)?\]|\[S\d+\]|\[[a-z][a-z0-9 _-]{0,31}\]")
 
 
 def tokens(text: str, lang: str) -> list[str]:
@@ -79,32 +76,8 @@ def quality(manifest: dict[str, dict], texts: dict[str, str]) -> dict[str, float
     return metrics
 
 
-def spoken_text(text: str, model_kind: str | None) -> str:
-    """The text error rates are scored on: what Voxt shows of a model's output."""
-    if model_kind == "moss_transcribe_diarize":
-        return " ".join(MOSS_TAG.sub(" ", text).split())
-    else:
-        return text
-
-
-def transcribe(
-    runtime_bin: Path, model_directory: Path, clips: list[Path], request: dict
-) -> dict[str, dict]:
-    command = [
-        str(runtime_bin / "qwen3_asr_transcribe"),
-        "--model-path", str(model_directory),
-        "--layout", request["layout"],
-        "--language", request["language"],
-        "--max-new-tokens", str(request["max_new_tokens"]),
-    ]  # fmt: skip
-    if request["stop_at_end_of_text"]:
-        command.append("--stop-at-end-of-text")
-    else:
-        pass
-    if request["stop_on_token_loop"]:
-        command.append("--stop-on-token-loop")
-    else:
-        pass
+def transcribe(command: list[str], clips: list[Path]) -> dict[str, dict]:
+    """Both ASR parity tools emit one JSON record per clip."""
     completed = subprocess.run(
         command + [str(clip) for clip in clips],
         check=True,
@@ -248,7 +221,6 @@ def run(transcribe_corpus: TranscribeCorpus) -> None:
             json.loads,
             (CI_DIRECTORY / "corpus" / "manifest.jsonl").read_text().splitlines(),
         )
-        if row["duration"] > golden.get("clips_over_seconds", 0)
     }
     if golden.get("kind") == "silero_vad":
         report(
@@ -265,13 +237,7 @@ def run(transcribe_corpus: TranscribeCorpus) -> None:
     results = transcribe_corpus(
         arguments.runtime_bin, arguments.data_root, golden, manifest
     )
-    metrics = quality(
-        manifest,
-        {
-            clip_id: spoken_text(row["text"], golden.get("model_kind"))
-            for clip_id, row in results.items()
-        },
-    )
+    metrics = quality(manifest, {key: row["text"] for key, row in results.items()})
     device = chip()
 
     if arguments.outputs:
@@ -307,12 +273,19 @@ def transcribe_qwen3_asr(
     clips = [
         data_root / "corpus" / "v1" / "clips" / f"{clip_id}.wav" for clip_id in manifest
     ]
-    return transcribe(
-        runtime_bin,
-        model_directory(data_root, golden["model"]),
-        clips,
-        golden["request"],
-    )
+    request = golden["request"]
+    command = [
+        str(runtime_bin / "qwen3_asr_transcribe"),
+        "--model-path", str(model_directory(data_root, golden["model"])),
+        "--layout", request["layout"],
+        "--language", request["language"],
+        "--max-new-tokens", str(request["max_new_tokens"]),
+    ]  # fmt: skip
+    if request["stop_at_end_of_text"]:
+        command.append("--stop-at-end-of-text")
+    if request["stop_on_token_loop"]:
+        command.append("--stop-on-token-loop")
+    return transcribe(command, clips)
 
 
 if __name__ == "__main__":

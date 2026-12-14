@@ -35,14 +35,9 @@ func (a *app) chatAPI(pr providers.Preset) {
 			})
 		})
 	}
-	if !providers.SearchSupported(settings.Provider{ID: d.id, API: d.api, Endpoint: d.endpoint}) {
+	if !providers.SearchSupported(settings.Provider{ID: pr.ID, API: d.api, Endpoint: d.endpoint}) {
 		return
 	}
-	settingRow("rm-search", i18n.T("Search the web when rewriting"),
-		i18n.T("Slower, and it may cost more. Transcribe and Translate never search."), func() {
-			sig := bindSig(a, &d.search)
-			ui.Switch(sig, "").Key("rm-search-switch").Label(i18n.T("Search the web when rewriting")).OnChange(func() {
-				d.search = sig.Get()
-			})
-		})
+	a.switchRow("rm-search", i18n.T("Search the web when rewriting"),
+		i18n.T("Slower, and it may cost more. Transcribe and Translate never search."), &d.search, nil)
 }

@@ -83,7 +83,7 @@ type Chat interface {
 // Services are the local models. Implementations are goroutine-safe.
 type Services interface {
 	// Installed lists kind's installed models, the recommended one
-	// first. Memory only.
+	// first. Memory only. The caller may append to the result.
 	Installed(kind Kind) []Model
 	// ASR opens speech model id ("": the first installed): an
 	// asr.FileTranscriber, an asr.Streamer, or both. It fails with an
@@ -120,9 +120,11 @@ func NotInstalledError(kind Kind, id string) error {
 // when there is none.
 func Choose(list []Model, want string) (Model, bool) {
 	want = strings.TrimSpace(want)
-	for _, m := range list {
-		if m.ID == want && want != "" {
-			return m, true
+	if want != "" {
+		for _, m := range list {
+			if m.ID == want {
+				return m, true
+			}
 		}
 	}
 	for _, m := range list {

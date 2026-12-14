@@ -16,6 +16,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/hehehai/VoxtMini/internal/store"
@@ -61,7 +62,14 @@ func Clean(t store.Term) store.Term {
 }
 
 func oneLine(s string) string {
-	return strings.Join(strings.Fields(s), " ")
+	// Stored terms normally have only single spaces between words.
+	s = strings.TrimSpace(s)
+	for i, r := range s {
+		if unicode.IsSpace(r) && (r != ' ' || s[i-1] == ' ') {
+			return strings.Join(strings.Fields(s), " ")
+		}
+	}
+	return s
 }
 
 // Check says whether a term can be kept (after Clean).
@@ -93,54 +101,28 @@ func SplitAliases(s string) []string {
 // Scoped are the terms a session in app enhancement group `group` ("":
 // none matched) uses: those of no group, of that group, and of a group
 // that no longer exists (exists says; nil: every group exists).
+// The result is read-only: it can share the input when nothing is excluded.
 func Scoped(terms []store.Term, group string, exists func(id string) bool) []store.Term {
-	var out []store.Term
-	for _, t := range terms {
-		if t.Group == "" || t.Group == group || (exists != nil && !exists(t.Group)) {
-			out = append(out, t)
+	var skip []int
+	for i := range terms {
+		id := terms[i].Group
+		if id != "" && id != group && (exists == nil || exists(id)) {
+			skip = append(skip, i)
 		}
 	}
-	return out
-}
-
-// ByUse orders terms for the speech model: those of group first (a
-// session's own group, "" for none), then the most used, the last used,
-// the most recently changed.
-func ByUse(terms []store.Term, group string) []store.Term {
-	ts := slices.Clone(terms)
-	sort.SliceStable(ts, func(i, j int) bool {
-		a, b := ts[i], ts[j]
-		if ga, gb := group != "" && a.Group == group, group != "" && b.Group == group; ga != gb {
-			return ga
-		}
-		if a.Uses != b.Uses {
-			return a.Uses > b.Uses
-		}
-		if !a.LastUsed.Equal(b.LastUsed) {
-			return a.LastUsed.After(b.LastUsed)
-		}
-		return a.UpdatedAt.After(b.UpdatedAt)
-	})
-	return ts
-}
-
-// Hints are the terms sent to speech recognition: the enabled ones, each
-// once (ignoring case), in ByUse's order (a service that takes fewer
-// cuts the list from the end). Not the aliases: they are what
-// recognition gets wrong.
-func Hints(terms []store.Term, group string) []string {
-	ts := ByUse(terms, group)
-	var out []string
-	seen := map[string]bool{}
-	for _, t := range ts {
-		w := oneLine(t.Term)
-		if !t.Enabled || w == "" || seen[strings.ToLower(w)] {
-			continue
-		}
-		seen[strings.ToLower(w)] = true
-		out = append(out, w)
+	if len(skip) == len(terms) {
+		return nil
 	}
-	return out
+	if len(skip) == 0 {
+		return terms
+	}
+	out := make([]store.Term, 0, len(terms)-len(skip))
+	start := 0
+	for _, i := range skip {
+		out = append(out, terms[start:i]...)
+		start = i + 1
+	}
+	return append(out, terms[start:]...)
 }
 
 // ---- Import and export ----

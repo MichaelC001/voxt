@@ -4,9 +4,9 @@
 //
 //   - the request and response types a session sends (Request, Response,
 //     Message, Format, Schema) and the skills that tag them;
-//   - Backend: one model, one attempt per call. VoxtMini's language models
-//     are local (internal/local: mlx-swift-lm and a few GGUF models in
-//     the voxtmini-llm process, internal/llmrt); there is no backend here;
+//   - Backend: one model, one attempt per call. Local models run in
+//     voxtmini-llm (internal/llmrt) or the helper (internal/apple).
+//     The remote HTTP backends here are opt-in (internal/remote);
 //   - Client: a Backend plus timeouts, retries with backoff, usage
 //     accounting, thinking stripped from the text and JSON / structured
 //     output (schema validation and a repair retry).

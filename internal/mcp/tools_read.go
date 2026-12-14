@@ -4,6 +4,18 @@ package mcp
 
 import "strings"
 
+// Empty lists are arrays, not null, even when the host returned a nil slice.
+func listResult[T any](c *call, key string, items []T, err error) (any, error) {
+	if err != nil {
+		return nil, err
+	}
+	if items == nil {
+		items = []T{}
+	}
+	c.count = len(items)
+	return map[string]any{key: items}, nil
+}
+
 func readTools() []tool {
 	return []tool{
 		def("voxtmini_overview", "App status, active MCP permissions, counts, ready models, and microphones. Call first.", ScopeRead,
@@ -19,33 +31,20 @@ func readTools() []tool {
 					RemoteModels: c.policy.Enabled && c.policy.AllowLocalModels && c.policy.AllowRemoteModels,
 					Trigger:      c.policy.Enabled && c.policy.AllowTrigger,
 				}
-				c.count = 1
 				return ov, nil
 			}),
 
 		def("list_history", "Search and page recent transcription, translation, and rewrite history summaries.", ScopeRead,
-			func(c *call, in struct {
-				Kind   string `json:"kind,omitempty" jsonschema:"Filter: transcribe, translate, or rewrite"`
-				Query  string `json:"query,omitempty" jsonschema:"Text search query"`
-				Limit  int    `json:"limit,omitempty" jsonschema:"Max entries (1-50, default 20)"`
-				Cursor string `json:"cursor,omitempty" jsonschema:"Pagination cursor from previous page"`
-			}) (any, error) {
+			func(c *call, in HistoryQuery) (any, error) {
 				if in.Kind != "" && in.Kind != "transcribe" && in.Kind != "translate" && in.Kind != "rewrite" {
 					return nil, fail("bad_arguments", "kind must be transcribe, translate, or rewrite")
 				}
-				limit := in.Limit
-				if limit <= 0 {
-					limit = 20
+				if in.Limit <= 0 {
+					in.Limit = 20
 				}
-				if limit > 50 {
-					limit = 50
-				}
-				page, err := c.srv.opt.Host.ListHistory(c.ctx, HistoryQuery{
-					Kind:   in.Kind,
-					Query:  strings.TrimSpace(in.Query),
-					Limit:  limit,
-					Cursor: in.Cursor,
-				})
+				in.Limit = min(in.Limit, 50)
+				in.Query = strings.TrimSpace(in.Query)
+				page, err := c.srv.opt.Host.ListHistory(c.ctx, in)
 				if err != nil {
 					return nil, err
 				}
@@ -63,12 +62,7 @@ func readTools() []tool {
 				if strings.TrimSpace(in.ID) == "" {
 					return nil, fail("bad_arguments", "id is required")
 				}
-				d, err := c.srv.opt.Host.GetHistory(c.ctx, in.ID)
-				if err != nil {
-					return nil, err
-				}
-				c.count = 1
-				return d, nil
+				return c.srv.opt.Host.GetHistory(c.ctx, in.ID)
 			}),
 
 		def("list_terms", "List dictionary terms, optionally filtered by search text or category.", ScopeRead,
@@ -77,40 +71,19 @@ func readTools() []tool {
 				Category string `json:"category,omitempty" jsonschema:"Category name or id"`
 			}) (any, error) {
 				terms, err := c.srv.opt.Host.ListTerms(c.ctx, strings.TrimSpace(in.Search), strings.TrimSpace(in.Category))
-				if err != nil {
-					return nil, err
-				}
-				if terms == nil {
-					terms = []Term{}
-				}
-				c.count = len(terms)
-				return map[string]any{"terms": terms}, nil
+				return listResult(c, "terms", terms, err)
 			}),
 
 		def("list_categories", "List dictionary categories.", ScopeRead,
 			func(c *call, _ struct{}) (any, error) {
 				cats, err := c.srv.opt.Host.ListCategories(c.ctx)
-				if err != nil {
-					return nil, err
-				}
-				if cats == nil {
-					cats = []Category{}
-				}
-				c.count = len(cats)
-				return map[string]any{"categories": cats}, nil
+				return listResult(c, "categories", cats, err)
 			}),
 
 		def("list_app_groups", "List app enhancement groups, their apps, domains, prompts, and post-paste keys.", ScopeRead,
 			func(c *call, _ struct{}) (any, error) {
 				groups, err := c.srv.opt.Host.ListAppGroups(c.ctx)
-				if err != nil {
-					return nil, err
-				}
-				if groups == nil {
-					groups = []AppGroup{}
-				}
-				c.count = len(groups)
-				return map[string]any{"groups": groups}, nil
+				return listResult(c, "groups", groups, err)
 			}),
 
 		def("list_models", "List available local, Apple, and remote models (never includes API keys).", ScopeRead,
@@ -125,27 +98,13 @@ func readTools() []tool {
 					return nil, fail("bad_arguments", "kind must be speech, language, or all")
 				}
 				models, err := c.srv.opt.Host.ListModels(c.ctx, kind)
-				if err != nil {
-					return nil, err
-				}
-				if models == nil {
-					models = []ModelInfo{}
-				}
-				c.count = len(models)
-				return map[string]any{"models": models}, nil
+				return listResult(c, "models", models, err)
 			}),
 
 		def("list_microphones", "List available macOS audio input devices with Core Audio UIDs and priorities.", ScopeRead,
 			func(c *call, _ struct{}) (any, error) {
 				mics, err := c.srv.opt.Host.ListMicrophones(c.ctx)
-				if err != nil {
-					return nil, err
-				}
-				if mics == nil {
-					mics = []Microphone{}
-				}
-				c.count = len(mics)
-				return map[string]any{"microphones": mics}, nil
+				return listResult(c, "microphones", mics, err)
 			}),
 	}
 }

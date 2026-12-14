@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/hehehai/VoxtMini/internal/llm"
@@ -130,63 +129,25 @@ func systemLine(before, now macx.SystemMemory, nowErr error, longestGap time.Dur
 // streamStats are a chat's deltas: how many, when the first and the last
 // came (from its start) and the longest wait between two.
 type streamStats struct {
+	start                time.Time
 	deltas               int
 	first, last, elapsed time.Duration
 	longestGap           time.Duration
 }
 
-// deltaPump hands chat.delta texts from the reader goroutine to the
-// caller's, without blocking the reader, and times them.
-type deltaPump struct {
-	mu     sync.Mutex
-	texts  []string
-	signal chan struct{}
-	start  time.Time
-	timing streamStats
-}
-
-func (d *deltaPump) push(m wire.Message) {
+// delta times valid pieces as the reader receives them.
+func (s *streamStats) delta(m wire.Message) string {
 	var p wire.DeltaParams
 	if m.Method != wire.MethodChatDelta || m.DecodeParams(&p) != nil || p.Text == "" {
-		return
+		return ""
 	}
-	at := time.Since(d.start)
-	d.mu.Lock()
-	d.texts = append(d.texts, p.Text)
-	t := &d.timing
-	if t.deltas == 0 {
-		t.first = at
+	at := time.Since(s.start)
+	if s.deltas == 0 {
+		s.first = at
 	} else {
-		t.longestGap = max(t.longestGap, at-t.last)
+		s.longestGap = max(s.longestGap, at-s.last)
 	}
-	t.deltas++
-	t.last = at
-	d.mu.Unlock()
-	select {
-	case d.signal <- struct{}{}:
-	default:
-	}
-}
-
-// deliver passes the texts so far to fn (nil: drops them).
-func (d *deltaPump) deliver(fn func(string)) {
-	d.mu.Lock()
-	texts := d.texts
-	d.texts = nil
-	d.mu.Unlock()
-	if fn == nil {
-		return
-	}
-	for _, t := range texts {
-		fn(t)
-	}
-}
-
-// stats are the deltas' timing so far.
-func (d *deltaPump) stats() streamStats {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	s := d.timing
-	s.elapsed = time.Since(d.start)
-	return s
+	s.deltas++
+	s.last = at
+	return p.Text
 }

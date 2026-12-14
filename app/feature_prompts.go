@@ -58,39 +58,20 @@ func (a *app) translateSettings() {
 				a.updateSettings(func(s *settings.Settings) { s.Features.Translate.Target = code })
 			})
 		})
-	settingRow("tl-cleanup", i18n.T("Basic clean-up"),
-		i18n.T("Cleans up speech before translating. Selected text is translated as it is."), func() {
-			sig := bindSig(a, &f.Cleanup)
-			ui.Switch(sig, "").Key("tl-cleanup-switch").Label(i18n.T("Basic clean-up")).OnChange(func() {
-				on := sig.Get()
-				f.Cleanup = on
-				a.updateSettings(func(s *settings.Settings) { s.Features.Translate.Cleanup = on })
-			})
-		})
-	settingRow("tl-card", i18n.T("Show the result in a card"),
-		i18n.T("Text selected where it cannot be edited, such as a web page, always shows in the card."), func() {
-			sig := bindSig(a, &f.ShowCard)
-			ui.Switch(sig, "").Key("tl-card-switch").Label(i18n.T("Show the result in a card")).OnChange(func() {
-				on := sig.Get()
-				f.ShowCard = on
-				a.updateSettings(func(s *settings.Settings) { s.Features.Translate.ShowCard = on })
-			})
-		})
+	a.featureSwitch("tl-cleanup", i18n.T("Basic clean-up"),
+		i18n.T("Cleans up speech before translating. Selected text is translated as it is."), false,
+		func(f *settings.Features) *bool { return &f.Translate.Cleanup })
+	a.featureSwitch("tl-card", i18n.T("Show the result in a card"),
+		i18n.T("Text selected where it cannot be edited, such as a web page, always shows in the card."), false,
+		func(f *settings.Features) *bool { return &f.Translate.ShowCard })
 }
 
 // rewriteSettings are Rewrite's own: the instruction's clean-up. Every
 // answer shows in the answer card (Voxt's), nothing to choose there.
 func (a *app) rewriteSettings() {
-	f := &a.prefs.Features.Rewrite
-	settingRow("rw-cleanup", i18n.T("Clean up the instruction"),
-		i18n.T("Only your spoken instruction; the selected text is never cleaned up."), func() {
-			sig := bindSig(a, &f.Cleanup)
-			ui.Switch(sig, "").Key("rw-cleanup-switch").Label(i18n.T("Clean up the instruction")).OnChange(func() {
-				on := sig.Get()
-				f.Cleanup = on
-				a.updateSettings(func(s *settings.Settings) { s.Features.Rewrite.Cleanup = on })
-			})
-		})
+	a.featureSwitch("rw-cleanup", i18n.T("Clean up the instruction"),
+		i18n.T("Only your spoken instruction; the selected text is never cleaned up."), false,
+		func(f *settings.Features) *bool { return &f.Rewrite.Cleanup })
 }
 
 // ---- The prompt ----
@@ -169,14 +150,7 @@ func (a *app) savePrompt(feature string) {
 		return
 	}
 	a.updateSettings(func(s *settings.Settings) {
-		switch feature {
-		case hotkey.Translate:
-			s.Features.Translate.Prompt = v
-		case hotkey.Rewrite:
-			s.Features.Rewrite.Prompt = v
-		default:
-			s.Features.Transcribe.Prompt = v
-		}
+		featureSettings(s, feature).Prompt = v
 	})
 }
 

@@ -71,7 +71,7 @@ func TestDictionaryCategories(t *testing.T) {
 	click(t, tt, "Category name")
 	tt.Type("Work")
 	click(t, tt, "Save")
-	if a.dv.catOpen || len(a.dv.cats) != 1 || !has(tt, "Default") || !has(tt, "Work") {
+	if a.dv.cat != nil || len(a.dv.cats) != 1 || !has(tt, "Default") || !has(tt, "Work") {
 		t.Fatalf("category %+v %q", a.dv.cats, firstTexts(tt))
 	}
 	// The same name (or Default) again is refused.

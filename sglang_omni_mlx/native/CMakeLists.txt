@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-# Native MLX runtime for Voxt (Qwen3-ASR, Silero VAD): one binary, no Python.
+# Native MLX runtime for VoxtMini (Qwen3-ASR, Silero VAD, Sortformer and Whisper).
 cmake_minimum_required(VERSION 3.24)
 project(sglang_omni_mlx_native LANGUAGES C CXX)
 
@@ -73,10 +73,7 @@ add_library(qwen3_asr STATIC
 target_link_libraries(qwen3_asr PUBLIC common)
 target_compile_options(qwen3_asr PRIVATE -Wall -Wextra)
 
-add_library(silero_vad STATIC src/silero_vad/silero_vad.cpp src/silero_vad/speech_segments.cpp)
-# Note (Jiaxin Deng): speech_segments keeps the no-fused-multiply-add rounding
-# it was built with as part of cohere_asr.
-set_source_files_properties(src/silero_vad/speech_segments.cpp PROPERTIES COMPILE_OPTIONS -ffp-contract=off)
+add_library(silero_vad STATIC src/silero_vad/silero_vad.cpp)
 target_include_directories(silero_vad PUBLIC src)
 target_link_libraries(silero_vad PUBLIC qwen3_asr)
 target_compile_options(silero_vad PUBLIC ${MLX_CXX_FLAGS} PRIVATE -Wall -Wextra)
@@ -98,31 +95,6 @@ add_executable(qwen3_asr_server src/qwen3_asr/qwen3_asr_server.cpp src/silero_va
   src/sortformer/sortformer_service.cpp)
 target_link_libraries(qwen3_asr_server PRIVATE asr_service silero_vad sortformer)
 
-add_executable(silero_vad_probe tools/silero_vad_probe.cpp)
-target_link_libraries(silero_vad_probe PRIVATE silero_vad qwen3_asr)
-
-add_executable(sortformer_probe tools/sortformer_probe.cpp)
-target_link_libraries(sortformer_probe PRIVATE sortformer qwen3_asr)
-
-add_executable(qwen3_asr_transcribe tools/qwen3_asr_transcribe.cpp)
-target_link_libraries(qwen3_asr_transcribe PRIVATE qwen3_asr)
-
-set_target_properties(qwen3_asr_server qwen3_asr_transcribe silero_vad_probe
-  sortformer_probe PROPERTIES
-  BUILD_RPATH "${MLX_LIBRARY_DIRS};@loader_path"
-  INSTALL_RPATH "@loader_path")
-
-# Note (Jiaxin Deng): binaries sit next to libmlx.dylib and mlx.metallib,
-# which MLX loads from beside its library.
-install(TARGETS qwen3_asr_server qwen3_asr_transcribe silero_vad_probe
-  sortformer_probe RUNTIME DESTINATION bin)
-# Note (Jiaxin Deng): libmlx.dylib loads sibling dylibs (libjaccl) via @rpath.
-file(GLOB MLX_RUNTIME_FILES "${MLX_LIBRARY_DIRS}/*.dylib" "${MLX_LIBRARY_DIRS}/mlx.metallib")
-foreach(runtime_file ${MLX_RUNTIME_FILES})
-  file(REAL_PATH "${runtime_file}" resolved_file)
-  install(FILES "${resolved_file}" DESTINATION bin)
-endforeach()
-
 # Note (khazic): Whisper: whisper_server, with qwen3_asr_server's API without realtime, and
 # its parity tool. Both reuse the WAV decoder, form parser and byte-level
 # tokenizer above.
@@ -136,84 +108,31 @@ target_compile_options(swift_port PRIVATE -Wall -Wextra -ffp-contract=off)
 target_compile_options(whisper_asr PRIVATE -Wall -Wextra -ffp-contract=off)
 add_executable(whisper_server src/whisper/whisper_server.cpp)
 target_link_libraries(whisper_server PRIVATE whisper_asr asr_service)
-add_executable(whisper_transcribe tools/whisper_transcribe.cpp)
-target_link_libraries(whisper_transcribe PRIVATE whisper_asr)
-set_target_properties(whisper_server whisper_transcribe PROPERTIES
-  BUILD_RPATH "${MLX_LIBRARY_DIRS};@loader_path"
-  INSTALL_RPATH "@loader_path")
-install(TARGETS whisper_server whisper_transcribe RUNTIME DESTINATION bin)
 
-# Note (khazic): Cohere Transcribe: cohere_transcribe_server, with qwen3_asr_server's API
-# without realtime, and its parity tool; Silero VAD cuts long audio at speech.
-add_library(cohere_asr STATIC src/cohere/cohere_model.cpp src/cohere/cohere_transcriber.cpp)
-target_link_libraries(cohere_asr PUBLIC qwen3_asr swift_port silero_vad)
-# Note (khazic): CPU float math rounds each operation, as Swift does: no fused multiply-add.
-target_compile_options(cohere_asr PRIVATE -Wall -Wextra -ffp-contract=off)
-add_executable(cohere_transcribe_server src/cohere/cohere_transcribe_server.cpp)
-target_link_libraries(cohere_transcribe_server PRIVATE cohere_asr asr_service)
-add_executable(cohere_transcribe tools/cohere_transcribe.cpp)
-target_link_libraries(cohere_transcribe PRIVATE cohere_asr)
-set_target_properties(cohere_transcribe_server cohere_transcribe PROPERTIES
-  BUILD_RPATH "${MLX_LIBRARY_DIRS};@loader_path"
-  INSTALL_RPATH "@loader_path")
-install(TARGETS cohere_transcribe_server cohere_transcribe RUNTIME DESTINATION bin)
-# Note (Dayuxiaoshui): MOSS-Transcribe-Diarize on Qwen3-ASR's decoder, WAV and
-# form handling, with its own server and parity tool.
-add_library(moss_asr STATIC src/moss/moss_model.cpp src/moss/moss_transcriber.cpp src/moss/moss_realtime.cpp)
-target_link_libraries(moss_asr PUBLIC qwen3_asr)
-target_compile_options(moss_asr PRIVATE -Wall -Wextra)
-# Note (Dayuxiaoshui): a long recording's cut is the minimum of energy sums,
-# which fused multiply-adds would round differently from Voxt's Swift.
-set_source_files_properties(src/moss/moss_transcriber.cpp PROPERTIES COMPILE_OPTIONS -ffp-contract=off)
-add_executable(moss_transcribe_diarize_server src/moss/moss_transcribe_diarize_server.cpp)
-target_link_libraries(moss_transcribe_diarize_server PRIVATE moss_asr asr_service)
-add_executable(moss_transcribe tools/moss_transcribe.cpp)
-target_link_libraries(moss_transcribe PRIVATE moss_asr)
-set_target_properties(moss_transcribe_diarize_server moss_transcribe PROPERTIES
-  BUILD_RPATH "${MLX_LIBRARY_DIRS};@loader_path"
-  INSTALL_RPATH "@loader_path")
-install(TARGETS moss_transcribe_diarize_server moss_transcribe RUNTIME DESTINATION bin)
-# Note (Dayuxiaoshui): Nemotron 3.5 ASR streaming on Sortformer's NeMo front end
-# and Qwen3-ASR's checkpoint loading, with its own server and parity tool.
-add_library(nemotron_asr STATIC src/nemotron/nemotron_model.cpp src/nemotron/nemotron_transcriber.cpp
-  src/nemotron/nemotron_realtime.cpp)
-target_link_libraries(nemotron_asr PUBLIC qwen3_asr sortformer swift_port)
-# Note (Dayuxiaoshui): the positional table is float math that must round as
-# Swift's does, so no fused multiply-add.
-target_compile_options(nemotron_asr PRIVATE -Wall -Wextra -ffp-contract=off)
-add_executable(nemotron_asr_server src/nemotron/nemotron_asr_server.cpp)
-target_link_libraries(nemotron_asr_server PRIVATE nemotron_asr asr_service)
-add_executable(nemotron_transcribe tools/nemotron_transcribe.cpp)
-target_link_libraries(nemotron_transcribe PRIVATE nemotron_asr)
-set_target_properties(nemotron_asr_server nemotron_transcribe PROPERTIES
-  BUILD_RPATH "${MLX_LIBRARY_DIRS};@loader_path"
-  INSTALL_RPATH "@loader_path")
-install(TARGETS nemotron_asr_server nemotron_transcribe RUNTIME DESTINATION bin)
+# The app runs only the servers. Native CI also needs a parity tool per model family.
+set(runtime_targets qwen3_asr_server whisper_server)
+option(OMNI_BUILD_PARITY_TOOLS "Build the tools for the native golden checks" ON)
+if(OMNI_BUILD_PARITY_TOOLS)
+  add_executable(qwen3_asr_transcribe tools/qwen3_asr_transcribe.cpp)
+  target_link_libraries(qwen3_asr_transcribe PRIVATE qwen3_asr)
+  add_executable(silero_vad_probe tools/silero_vad_probe.cpp)
+  target_link_libraries(silero_vad_probe PRIVATE silero_vad qwen3_asr)
+  add_executable(sortformer_probe tools/sortformer_probe.cpp)
+  target_link_libraries(sortformer_probe PRIVATE sortformer qwen3_asr)
+  add_executable(whisper_transcribe tools/whisper_transcribe.cpp)
+  target_link_libraries(whisper_transcribe PRIVATE whisper_asr)
+  list(APPEND runtime_targets qwen3_asr_transcribe silero_vad_probe sortformer_probe whisper_transcribe)
+endif()
 
-# Note (Dayuxiaoshui): Parakeet TDT: parakeet_server, with qwen3_asr_server's API without
-# realtime, and its parity tool; the front end is Sortformer's NeMo log-mel.
-add_library(parakeet_asr STATIC src/parakeet/parakeet_model.cpp src/parakeet/parakeet_transcriber.cpp)
-target_link_libraries(parakeet_asr PUBLIC qwen3_asr sortformer swift_port)
-target_compile_options(parakeet_asr PRIVATE -Wall -Wextra -ffp-contract=off)
-add_executable(parakeet_server src/parakeet/parakeet_server.cpp)
-target_link_libraries(parakeet_server PRIVATE parakeet_asr asr_service)
-add_executable(parakeet_transcribe tools/parakeet_transcribe.cpp)
-target_link_libraries(parakeet_transcribe PRIVATE parakeet_asr)
-set_target_properties(parakeet_server parakeet_transcribe PROPERTIES
+# Note (Jiaxin Deng): binaries sit next to libmlx.dylib and mlx.metallib,
+# which MLX loads from beside its library.
+set_target_properties(${runtime_targets} PROPERTIES
   BUILD_RPATH "${MLX_LIBRARY_DIRS};@loader_path"
   INSTALL_RPATH "@loader_path")
-install(TARGETS parakeet_server parakeet_transcribe RUNTIME DESTINATION bin)
-
-# Note (Dayuxiaoshui): SenseVoice Small: sensevoice_server, with qwen3_asr_server's API
-# without realtime, and its parity tool; Silero VAD cuts long audio at speech.
-add_library(sensevoice_asr STATIC src/sensevoice/sensevoice_model.cpp src/sensevoice/sensevoice_transcriber.cpp)
-target_link_libraries(sensevoice_asr PUBLIC qwen3_asr swift_port silero_vad)
-target_compile_options(sensevoice_asr PRIVATE -Wall -Wextra -ffp-contract=off)
-add_executable(sensevoice_server src/sensevoice/sensevoice_server.cpp)
-target_link_libraries(sensevoice_server PRIVATE sensevoice_asr asr_service)
-add_executable(sensevoice_transcribe tools/sensevoice_transcribe.cpp)
-target_link_libraries(sensevoice_transcribe PRIVATE sensevoice_asr)
-set_target_properties(sensevoice_server sensevoice_transcribe PROPERTIES
-  BUILD_RPATH "${MLX_LIBRARY_DIRS};@loader_path"
-  INSTALL_RPATH "@loader_path")
-install(TARGETS sensevoice_server sensevoice_transcribe RUNTIME DESTINATION bin)
+install(TARGETS ${runtime_targets} RUNTIME DESTINATION bin)
+# Note (Jiaxin Deng): libmlx.dylib loads sibling dylibs (libjaccl) via @rpath.
+file(GLOB MLX_RUNTIME_FILES "${MLX_LIBRARY_DIRS}/*.dylib" "${MLX_LIBRARY_DIRS}/mlx.metallib")
+foreach(runtime_file ${MLX_RUNTIME_FILES})
+  file(REAL_PATH "${runtime_file}" resolved_file)
+  install(FILES "${resolved_file}" DESTINATION bin)
+endforeach()

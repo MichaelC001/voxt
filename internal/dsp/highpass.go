@@ -87,8 +87,14 @@ func NewHighPass(rate int, hz float64) *HighPass {
 // dropped) into a new slice. The first call settles the filter on the
 // mean of its first 20 ms, so a DC offset does not ring at the start.
 func (h *HighPass) Process(pcm []byte) []byte {
+	return h.ProcessInto([]byte{}, pcm)
+}
+
+// ProcessInto is Process reusing dst when it has room. dst and pcm must
+// be disjoint or start at the same byte.
+func (h *HighPass) ProcessInto(dst, pcm []byte) []byte {
 	n := len(pcm) / 2
-	out := make([]byte, n*2)
+	out := output(dst, n)
 	if n == 0 {
 		return out
 	}

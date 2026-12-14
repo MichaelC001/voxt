@@ -177,7 +177,7 @@ func Open(ctx context.Context, dir string) (*Store, error) {
 	s := &Store{db: db, dir: dir, path: path}
 	s.documents = &documentRepo{db: db}
 	s.history = &historyRepo{db: db, dir: filepath.Join(dir, audioDir)}
-	s.dictionary = &dictionaryRepo{db: db}
+	s.dictionary = &dictionaryRepo{db: db, gate: make(chan struct{}, 1)}
 	s.mcpCalls = &mcpCallRepo{db: db}
 	return s, nil
 }
@@ -254,7 +254,13 @@ func (s *Store) Dictionary() store.Dictionary { return s.dictionary }
 func (s *Store) MCPCalls() store.MCPCalls     { return s.mcpCalls }
 
 // Close closes the database; operations in flight are cancelled.
-func (s *Store) Close() error { return s.db.Close() }
+func (s *Store) Close() error {
+	err := s.db.Close()
+	s.dictionary.lock(context.Background())
+	s.dictionary.all = nil
+	s.dictionary.unlock()
+	return err
+}
 
 // --- value helpers ----------------------------------------------------
 
@@ -357,6 +363,19 @@ func ftsPhrase(s string) string {
 // useFTS reports whether a search is long enough for the trigram index;
 // shorter ones use LIKE on the column itself.
 func useFTS(s string) bool { return len([]rune(s)) >= 3 }
+
+// queryList returns a non-nil slice even for an empty result.
+func queryList[T any](ctx context.Context, db *sqlite.DB, what string, scan func([]any) T, sql string, args ...any) ([]T, error) {
+	rows, err := db.Query(ctx, sql, args...)
+	if err != nil {
+		return nil, wrap(what, err)
+	}
+	out := make([]T, len(rows.Values))
+	for i, row := range rows.Values {
+		out[i] = scan(row)
+	}
+	return out, nil
+}
 
 // page adds LIMIT and OFFSET to a query when asked for.
 func page(sql string, args []any, limit, offset int) (string, []any) {

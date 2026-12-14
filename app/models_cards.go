@@ -26,7 +26,8 @@ import (
 // its series and size. The one button is what its state needs
 // (Download, Cancel, Use it); the rest is in ⋯ and the context menu.
 // Dimmed while hidden.
-func (a *app) modelCard(m models.Model) {
+func (a *app) modelCard(id string) {
+	m, _ := models.Lookup(id)
 	c := ui.Current()
 	t := curTheme(c)
 	k := tok(t)
@@ -41,7 +42,8 @@ func (a *app) modelCard(m models.Model) {
 	if hidden {
 		el.Style(s.Opacity(0.6))
 	}
-	el.ContextMenu(func(mn *ui.Menu) { a.modelMenu(mn, m, st) })
+	menu := func(mn *ui.Menu) { a.modelMenu(mn, m, st) }
+	el.ContextMenu(a.popupMenu(menu))
 	el.Children(func() {
 		ui.Row().Style(s.Gap(px(t, sp3)), s.Align(s.Start)).Children(func() {
 			ui.Icon(ic.Linear).Style(s.Width(px(t, 20)), s.Height(px(t, 20)), s.TextColor(k.Text2), s.NoShrink(true), s.Margin(px(t, 1), 0, 0, 0))
@@ -67,11 +69,11 @@ func (a *app) modelCard(m models.Model) {
 				})
 				truncText(uitext.ModelAbout(m.ID))
 				// A download's progress follows liveRev (live.go).
-				truncText(func() string { _ = a.liveRev.Get(); return modelSeriesText(m, a.modelStatusOf(m.ID, st)) }).Style(s.FontSize(px(t, fsCaption)), s.TextColor(k.Text2))
+				truncText(func() string { _ = a.liveRev.Get(); return modelSeriesText(m, a.modelStatusOf(m.ID, st), name) }).Style(s.FontSize(px(t, fsCaption)), s.TextColor(k.Text2))
 			})
 			ui.Row().Key("actions").Style(s.Gap(px(t, sp2)), s.NoShrink(true), s.Align(s.Center)).Children(func() {
-				a.modelActions(m, st)
-				moreMenu(i18n.T("More actions for %s", name), func(mn *ui.Menu) { a.modelMenu(mn, m, st) }).Key("more")
+				a.modelActions(m, st, name)
+				a.moreMenu(i18n.T("More actions for %s", name), menu).Key("more")
 			})
 		})
 		if st.Downloading {
@@ -93,12 +95,14 @@ func (a *app) modelCard(m models.Model) {
 // modelSeriesText is the card's caption: the model's series when its
 // name is a plain one ("Qwen3.5 4B OptiQ · 4-bit"), then its size or
 // its download's state.
-func modelSeriesText(m models.Model, st models.Status) string {
-	size := modelSizeText(m, st)
+func modelSeriesText(m models.Model, st models.Status, name string) string {
+	var size string
 	if modelFamilyBusy(st) { // "Downloading in AudioSmith… 43%" says it all
 		size = modelFamilyText(m, st)
+	} else {
+		size = modelSizeText(m, st)
 	}
-	if uitext.ModelName(m.ID) == m.Title {
+	if name == m.Title {
 		return size
 	}
 	return m.Title + " · " + size
@@ -220,8 +224,7 @@ func modelMemText(b int64) string {
 // modelActions is a card's button for the model's state: Cancel while
 // it downloads, Use it for another app's model on this Mac, Download (or
 // Resume, Download again) before it is installed; none once installed.
-func (a *app) modelActions(m models.Model, st models.Status) {
-	name := uitext.ModelName(m.ID)
+func (a *app) modelActions(m models.Model, st models.Status, name string) {
 	switch {
 	case st.Downloading:
 		ui.Button(i18n.T("Cancel")).Key("cancel").Label(i18n.T("Cancel downloading %s", name)).OnClick(func() {

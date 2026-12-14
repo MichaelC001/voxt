@@ -19,7 +19,10 @@
 // Imports: nothing internal (actnowkit's hfhub and models).
 package models
 
-import "slices"
+import (
+	"iter"
+	"slices"
+)
 
 // Kind is what a model does.
 type Kind string
@@ -141,18 +144,17 @@ func (m Model) Size() int64 {
 	return n
 }
 
-// Catalog is every model, the recommended first of each kind.
-func Catalog() []Model {
-	out := make([]Model, len(catalog))
-	copy(out, catalog)
-	return out
-}
+// Catalog iterates over every model without copying the whole catalogue,
+// the recommended first of each kind. As with Lookup, nested slices are read-only.
+func Catalog() iter.Seq2[int, Model] { return slices.All(catalog) }
 
 // Lookup is the model of id.
-func Lookup(id string) (Model, bool) {
-	for _, m := range catalog {
-		if m.ID == id {
-			return m, true
+func Lookup(id string) (Model, bool) { return lookup(catalog, id) }
+
+func lookup(list []Model, id string) (Model, bool) {
+	for i := range list {
+		if list[i].ID == id {
+			return list[i], true
 		}
 	}
 	return Model{}, false

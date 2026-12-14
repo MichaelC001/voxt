@@ -67,8 +67,8 @@ func snapshotsAppEnhance(t *testing.T, out string) {
 			browserURLs(fs, map[string]string{chromeApp.BundleID: "https://github.com/hehehai/VoxtMini/pulls"})
 			snapshotIcons(fs, os.Getenv("VOXTMINI_SNAPSHOT_ICONS"))
 			a.setRules(sampleRules())
-			a.urlReads["com.google.Chrome"] = urlRead{ok: true}
-			a.urlReads["com.apple.Safari"] = urlRead{err: "no web area"}
+			a.urlReads["com.google.Chrome"] = true
+			a.urlReads["com.apple.Safari"] = false
 			a.helperNotified(appActivated(slackApp))
 			a.aePage.sel = "g-chat"
 			a.navigate("/app-enhancement")

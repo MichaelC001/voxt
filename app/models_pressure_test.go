@@ -5,8 +5,9 @@ import (
 	"errors"
 	"os"
 	"slices"
-	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/hehehai/VoxtMini/internal/llm"
@@ -16,7 +17,9 @@ import (
 	"github.com/hehehai/VoxtMini/internal/models"
 	"github.com/hehehai/VoxtMini/internal/omni/omnitest"
 	"github.com/hehehai/VoxtMini/internal/resident"
+	"github.com/hehehai/VoxtMini/internal/session"
 	"github.com/hehehai/VoxtMini/internal/settings"
+	"github.com/hehehai/VoxtMini/internal/store"
 )
 
 var (
@@ -30,11 +33,10 @@ var (
 // only the models idle for a minute.
 func TestPressureUnloads(t *testing.T) {
 	now := time.Unix(1000, 0)
-	marks := map[string]idleMark{
-		"asr.fast":   {since: now.Add(-pressureIdle)},
-		"llm.fast":   {since: now.Add(-pressureIdle + time.Second)},
-		"vad.silero": {since: now.Add(-time.Hour)},
-		"asr.busy":   {busy: true},
+	marks := map[string]time.Time{
+		"asr.fast":   now.Add(-pressureIdle),
+		"llm.fast":   now.Add(-pressureIdle + time.Second),
+		"vad.silero": now.Add(-time.Hour),
 	}
 	auto := settings.Models{KeepLoaded: settings.KeepAuto}
 	idle := []string{"asr.fast", "vad.silero"}
@@ -61,44 +63,36 @@ func TestPressureUnloads(t *testing.T) {
 	}
 }
 
-// pressureRig makes a's checks run by hand and its memory read mem.
-type pressureRig struct {
-	mu     sync.Mutex
-	mem    macx.SystemMemory
-	reads  int
-	timers int
-}
-
-func installPressure(t *testing.T, a *app, mem macx.SystemMemory) *pressureRig {
-	r := &pressureRig{mem: mem}
-	saved := sysMemory
-	sysMemory = func() (macx.SystemMemory, error) {
-		r.mu.Lock()
-		defer r.mu.Unlock()
-		r.reads++
-		return r.mem, nil
-	}
-	t.Cleanup(func() { sysMemory = saved })
-	a.pressure.after = func(time.Duration, func()) { r.mu.Lock(); r.timers++; r.mu.Unlock() }
-	return r
-}
-
 // TestPressureUnloadsIdleModels: the models idle for a minute go when
 // macOS reports memory pressure, stay when it does not (a full swap
-// alone included) or after less than a minute; the checks start with the first model loaded and stop
-// when none is.
+// alone included) or after less than a minute.
 func TestPressureUnloadsIdleModels(t *testing.T) {
 	fakeOmni(t, omnitest.Opts{})
 	a, _, _ := newTestApp(t)
 	t.Setenv(llmrt.DevEnv, "")
-	rig := installPressure(t, a, calm)
+	var mem atomic.Value
+	mem.Store(calm)
+	var reads atomic.Int32
+	b := &a.pressure
+	b.read = func() (macx.SystemMemory, error) {
+		if reads.Add(1) == 3 {
+			// The first warning races a change away from Automatic
+			// and back. Its callback must not unload for the new timer.
+			a.pressureKeep(settings.Models{KeepLoaded: settings.KeepUntilQuit})
+			a.pressureKeep(settings.Models{KeepLoaded: settings.KeepAuto})
+		}
+		return mem.Load().(macx.SystemMemory), nil
+	}
+	check := func(now time.Time) {
+		b.mu.Lock()
+		seq := b.seq
+		b.mu.Unlock()
+		a.pressureTick(seq, now)
+	}
 	seedModels(t, a, models.ASRFast, models.VADSilero, models.LLMFast)
 	self, _ := os.Executable()
 	a.llmrt = llmrt.New(llmrt.Config{Bin: self, Env: append(llmrttest.Env(""), omnitest.EnvFake+"="), IdleTimeout: -1,
 		OnModel: a.modelEvents(workerLLM), BeforeLoad: a.beforeLoad()})
-	if rig.timers != 0 {
-		t.Fatal("checks with nothing loaded")
-	}
 	if _, _, err := a.local.ASR(context.Background(), models.ASRFast); err != nil {
 		t.Fatal(err)
 	}
@@ -110,85 +104,133 @@ func TestPressureUnloadsIdleModels(t *testing.T) {
 		t.Fatal(err)
 	}
 	idle := func(id string) bool {
-		a.pressure.mu.Lock()
-		defer a.pressure.mu.Unlock()
-		m, ok := a.pressure.models[id]
-		return ok && !m.busy
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		_, ok := b.idle[id]
+		return ok
 	}
 	for _, id := range []string{models.ASRFast, models.VADSilero, models.LLMFast} {
 		eventually(t, id+" idle", func() bool { return idle(id) })
 	}
-	if rig.timers != 1 {
-		t.Errorf("%d checks scheduled, want 1", rig.timers)
-	}
 	later := time.Now().Add(pressureIdle + time.Second)
-	a.checkPressure(later) // calm: all stay
+	check(later) // calm: all stay
 	if st := a.llmrt.Status(); st.State != llmrt.Ready {
 		t.Fatalf("calm: %+v", st)
 	}
-	rig.mu.Lock()
-	rig.mem = swapping
-	rig.mu.Unlock()
-	a.checkPressure(later) // swap 95 %, pressure normal: all stay
+	mem.Store(swapping)
+	check(later.Add(pressurePoll)) // swap 95 %, pressure normal: all stay
 	if st := a.llmrt.Status(); st.State != llmrt.Ready {
 		t.Fatalf("swap only: %+v", st)
 	}
-	a.checkPressure(time.Now()) // pressed, but just used
-	rig.mu.Lock()
-	rig.mem = warned
-	rig.mu.Unlock()
-	a.checkPressure(time.Now())
+	mem.Store(warned)
+	check(time.Now())
 	if st := a.llmrt.Status(); st.State != llmrt.Ready {
 		t.Fatalf("idle for less than a minute: %+v", st)
 	}
 	// A fixed choice keeps them, and reads nothing.
 	a.updateSettings(func(s *settings.Settings) { s.Models.KeepLoaded = settings.Keep15Min })
-	reads := rig.reads
-	a.checkPressure(later)
-	if rig.reads != reads || a.llmrt.Status().State != llmrt.Ready {
-		t.Errorf("15 minutes: %d reads, %+v", rig.reads-reads, a.llmrt.Status())
+	check(later.Add(2 * pressurePoll))
+	if reads.Load() != 2 || a.llmrt.Status().State != llmrt.Ready {
+		t.Errorf("%d reads, want only calm and swap alone; %+v", reads.Load(), a.llmrt.Status())
 	}
 	a.updateSettings(func(s *settings.Settings) { s.Models.KeepLoaded = settings.KeepAuto })
-	a.checkPressure(later)
+	check(later.Add(2 * pressurePoll))
+	if reads.Load() != 3 || a.llmrt.Status().State != llmrt.Ready || len(a.omniRT.Processes()) != 2 {
+		t.Fatal("an obsolete pressure read unloaded a model")
+	}
+	check(later.Add(3 * pressurePoll))
 	eventually(t, "the unloads", func() bool {
 		return a.llmrt.Status().State == llmrt.Stopped && len(a.omniRT.Processes()) == 0
 	})
-	eventually(t, "the events", func() bool {
-		a.pressure.mu.Lock()
-		defer a.pressure.mu.Unlock()
-		return len(a.pressure.models) == 0
+	eventually(t, "checks stopped", func() bool {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		return len(b.idle) == 0 && b.timer == nil
 	})
-	a.pressureTick() // nothing loaded: the checks stop
-	if a.pressure.ticking || rig.timers != 1 {
-		t.Errorf("ticking %v, %d timers", a.pressure.ticking, rig.timers)
-	}
 }
 
-// TestPressureChecksStart: the first model loaded starts the checks
-// (one timer however many events); off a Mac (no memory to read) a check
-// unloads nothing and they go on while a model is loaded.
-func TestPressureChecksStart(t *testing.T) {
-	a, _, _ := newTestApp(t)
-	rig := installPressure(t, a, warned)
-	sysMemory = func() (macx.SystemMemory, error) { return macx.SystemMemory{}, errors.New("not a Mac") }
-	a.noteModel(resident.Event{Kind: resident.Loaded, ID: "llm.fast"}, time.Now())
-	a.noteModel(resident.Event{Kind: resident.Idle, ID: "llm.fast"}, time.Now().Add(-time.Hour))
-	a.noteModel(resident.Event{Kind: resident.Loaded, ID: "asr.fast"}, time.Now())
-	if rig.timers != 1 {
-		t.Fatalf("%d timers", rig.timers)
-	}
-	a.pressureTick()
-	if rig.timers != 2 || len(a.pressure.models) != 2 {
-		t.Errorf("%d timers, models %v", rig.timers, a.pressure.models)
-	}
-	a.noteModel(resident.Event{Kind: resident.Unloaded, ID: "llm.fast"}, time.Now())
-	a.noteModel(resident.Event{Kind: resident.Unloaded, ID: "asr.fast"}, time.Now())
-	a.pressureTick()
-	if a.pressure.ticking || rig.timers != 2 {
-		t.Errorf("nothing loaded: ticking %v, %d timers", a.pressure.ticking, rig.timers)
-	}
-	a.noteModel(resident.Event{Kind: resident.Loaded, ID: "llm.fast"}, time.Now())
-	if rig.timers != 3 {
-		t.Errorf("loaded again: %d timers", rig.timers)
-	}
+// TestPressureTimer advances the real AfterFunc on a fake clock. The
+// first wake follows the oldest idle model, not the first load.
+func TestPressureTimer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a := &app{}
+		b := &a.pressure
+		reads := 0
+		b.read = func() (macx.SystemMemory, error) {
+			reads++
+			return macx.SystemMemory{}, errors.New("not a Mac")
+		}
+		note := func(kind resident.Kind, id string) {
+			a.noteModel(resident.Event{Kind: kind, ID: id}, time.Now())
+		}
+		advance := func(d time.Duration, want int, armed bool) {
+			t.Helper()
+			time.Sleep(d)
+			synctest.Wait()
+			if reads != want || (b.timer != nil) != armed {
+				t.Fatalf("after %v: reads %d, armed %t; want %d, %t", d, reads, b.timer != nil, want, armed)
+			}
+		}
+		note(resident.Loaded, "speech")
+		advance(time.Hour, 0, false)
+		note(resident.Idle, "speech")
+		first := b.seq
+		advance(pressurePoll, 0, true)
+		note(resident.Idle, "language")
+		if b.seq != first || time.Until(b.due) != pressureIdle-pressurePoll {
+			t.Fatal("second idle model moved the first check")
+		}
+		note(resident.Busy, "speech")
+		advance(pressureIdle-time.Nanosecond, 0, true)
+		advance(time.Nanosecond, 1, true)
+		advance(pressurePoll, 2, true) // even a read error rearms
+		note(resident.Unloaded, "language")
+		advance(time.Hour, 2, false) // only busy speech remains
+
+		a.applyKeepLoaded(settings.Models{KeepLoaded: settings.KeepUntilQuit})
+		note(resident.Idle, "speech")
+		advance(time.Hour, 2, false)
+		a.applyKeepLoaded(settings.Models{KeepLoaded: settings.KeepAuto})
+		advance(0, 3, true) // already eligible
+		old := b.seq
+		a.applyKeepLoaded(settings.Models{KeepLoaded: settings.Keep15Min})
+		advance(time.Hour, 3, false)
+		a.applyKeepLoaded(settings.Models{KeepLoaded: settings.KeepAuto})
+		a.pressureTick(old, time.Now()) // a stopped callback, racing the new check
+		advance(0, 4, true)
+		note(resident.Busy, "speech")
+		advance(time.Hour, 4, false)
+	})
+}
+
+// Even a model long idle may be needed later in the current session.
+// A check skips the syscall but must resume without a new model event.
+func TestPressureDuringSession(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a := &app{}
+		reads := 0
+		a.pressure.read = func() (macx.SystemMemory, error) { reads++; return calm, nil }
+		a.mgr = session.New(session.Config{Resolve: func(ctx context.Context, _ session.ModelNeeds, _ settings.Settings) (session.Services, error) {
+			<-ctx.Done()
+			return session.Services{}, ctx.Err()
+		}})
+		id, err := a.mgr.Start(session.StartRequest{Kind: store.KindRewrite, Text: &session.TextInput{Raw: "hello"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		a.noteModel(resident.Event{Kind: resident.Idle, ID: "speech"}, time.Now())
+		time.Sleep(pressureIdle + 3*pressurePoll)
+		synctest.Wait()
+		if reads != 0 || !a.sessionLive() {
+			t.Errorf("live session: %d memory reads", reads)
+		}
+		a.mgr.Cancel(id)
+		synctest.Wait()
+		time.Sleep(pressurePoll)
+		synctest.Wait()
+		if reads != 1 {
+			t.Errorf("session ended: %d reads, want 1", reads)
+		}
+		a.noteModel(resident.Event{Kind: resident.Unloaded, ID: "speech"}, time.Now())
+	})
 }

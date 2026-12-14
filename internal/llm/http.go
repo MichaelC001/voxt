@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -16,7 +17,7 @@ import (
 // maxBody caps a non-streamed response body.
 const maxBody = 32 << 20
 
-// httpTransport is what the HTTP backends share.
+// httpTransport implements Backend and ModelLister for all three HTTP protocols.
 type httpTransport struct {
 	preset  Preset
 	client  *http.Client
@@ -36,7 +37,7 @@ func (t *httpTransport) httpClient() *http.Client {
 // (core.CheckRedirect), the requests carrying keys.
 var defaultClient = &http.Client{CheckRedirect: core.CheckRedirect}
 
-// authHeaders fetches the key and returns the request headers.
+// headers fetches the key and returns the request headers.
 func (t *httpTransport) headers(ctx context.Context) (http.Header, error) {
 	h := http.Header{}
 	h.Set("User-Agent", UserAgent)
@@ -168,35 +169,22 @@ func parseRetryAfter(h http.Header) time.Duration {
 	return 0
 }
 
-// jsonInstruction is appended to the system prompt for FormatJSON requests.
-func jsonInstruction(s *Schema, withSchema bool) string {
-	var b strings.Builder
-	b.WriteString("\n\nReply with a single JSON value only: no prose, no Markdown fences.")
+// withJSONInstruction adds the JSON instruction to the first system message
+// (or prepends one), without changing the caller's messages.
+func withJSONInstruction(msgs []Message, s *Schema, withSchema bool) []Message {
+	instr := "Reply with a single JSON value only: no prose, no Markdown fences."
 	if withSchema && s != nil {
 		js, _ := json.Marshal(s)
-		b.WriteString(" It must match this JSON Schema:\n")
-		b.Write(js)
+		instr += " It must match this JSON Schema:\n" + string(js)
 	}
-	return b.String()
-}
-
-// withJSONInstruction returns msgs with the JSON instruction appended to
-// the system message (one is added when there is none).
-func withJSONInstruction(msgs []Message, s *Schema, withSchema bool) []Message {
-	instr := jsonInstruction(s, withSchema)
-	out := make([]Message, 0, len(msgs)+1)
-	added := false
-	for _, m := range msgs {
-		if m.Role == System && !added {
-			m.Content += instr
-			added = true
+	for i, m := range msgs {
+		if m.Role == System {
+			out := slices.Clone(msgs)
+			out[i].Content += "\n\n" + instr
+			return out
 		}
-		out = append(out, m)
 	}
-	if !added {
-		out = append([]Message{{Role: System, Content: strings.TrimSpace(instr)}}, out...)
-	}
-	return out
+	return append([]Message{{Role: System, Content: strings.TrimSpace(instr)}}, msgs...)
 }
 
 func normFinish(r string) string {

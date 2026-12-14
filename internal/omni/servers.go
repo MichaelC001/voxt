@@ -64,6 +64,9 @@ func (r finalRequest) fields(model string) [][2]string {
 	default:
 		// qwen3_asr_server: Voxt's OmniMultipartBody for Qwen3-ASR.
 		add("response_format", "json")
+		if r.session != "" {
+			add("realtime_session", r.session)
+		}
 		if r.language != "" {
 			add("language", r.language)
 		}

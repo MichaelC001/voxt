@@ -76,13 +76,8 @@ func (r *mcpCallRepo) List(ctx context.Context, q store.MCPCallQuery) ([]store.M
 	sql += ` ORDER BY at_ms DESC, id DESC`
 	sql, args = page(sql, args, q.Limit, q.Offset)
 
-	rows, err := r.db.Query(ctx, sql, args...)
-	if err != nil {
-		return nil, wrap("mcp_calls.list", err)
-	}
-	out := make([]store.MCPCall, 0, len(rows.Values))
-	for _, row := range rows.Values {
-		out = append(out, store.MCPCall{
+	return queryList(ctx, r.db, "mcp_calls.list", func(row []any) store.MCPCall {
+		return store.MCPCall{
 			ID:         asInt(row[0]),
 			At:         fromMS(row[1]),
 			ClientKey:  asString(row[2]),
@@ -93,9 +88,8 @@ func (r *mcpCallRepo) List(ctx context.Context, q store.MCPCallQuery) ([]store.M
 			Result:     asString(row[7]),
 			DurationMS: asInt(row[8]),
 			Bytes:      int(asInt(row[9])),
-		})
-	}
-	return out, nil
+		}
+	}, sql, args...)
 }
 
 func (r *mcpCallRepo) Clear(ctx context.Context) error {

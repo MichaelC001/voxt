@@ -26,7 +26,7 @@ type endpoint struct {
 	model string // the model name requests carry
 	pid   int
 	// token is the launch's secret every request carries ("" for an older
-	// runtime that takes none: knowsToken).
+	// runtime that takes none: probeFlags).
 	token string
 }
 
@@ -248,27 +248,38 @@ func serverEnv(env []string) []string {
 	return out
 }
 
-// knowsFlag runs cfg.Binary with flag set to an invalid value: a server
-// that knows the flag refuses its value ("<flag> must …"), an older one
-// the flag itself ("unknown argument"), both before loading anything.
-// Anything else (no answer in 10 s, a binary that does not run) counts as
-// not knowing it: the launch says what is wrong.
-func knowsFlag(cfg Config, flag, invalid string) bool {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, cfg.Binary, "--model-kind", kindQwen3ASR,
-		"--model-directory", os.DevNull, flag, invalid)
-	cmd.Env = append(serverEnv(os.Environ()), cfg.Env...)
-	out, _ := cmd.CombinedOutput()
-	return strings.Contains(string(out), flag+" must")
+// probeFlags relies on the native ParseArguments order: reaching the bad
+// descriptor means the preceding valid cache flag was accepted. Neither
+// the invalid descriptor nor an unknown flag gets as far as a model load.
+func probeFlags(cfg Config) (cacheLimit, auth bool) {
+	out := probe(cfg, "--cache-limit-mb", "0", "--auth-token-fd", "-1")
+	switch {
+	case strings.Contains(out, "--auth-token-fd must"):
+		return true, true
+	case out == "unknown argument --auth-token-fd":
+		return true, false
+	case out != "unknown argument --cache-limit-mb":
+		// Inconclusive: check each flag separately.
+		cacheLimit = strings.Contains(probe(cfg, "--cache-limit-mb", "-2"), "--cache-limit-mb must")
+	}
+	// An unknown cache flag stops parsing before auth. Never drop the
+	// token on a timeout or other failure: only on an explicit rejection.
+	out = probe(cfg, "--auth-token-fd", "-1")
+	return cacheLimit, out != "unknown argument --auth-token-fd"
 }
 
-// knowsCacheLimit: the binary takes --cache-limit-mb.
-func knowsCacheLimit(cfg Config) bool { return knowsFlag(cfg, "--cache-limit-mb", "-2") }
-
-// knowsToken: the binary takes --auth-token-fd (descriptor -1 is never
-// open).
-func knowsToken(cfg Config) bool { return knowsFlag(cfg, "--auth-token-fd", "-1") }
+func probe(cfg Config, flags ...string) string {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	args := []string{"--model-kind", kindQwen3ASR, "--model-directory", os.DevNull}
+	cmd := exec.CommandContext(ctx, cfg.Binary, append(args, flags...)...)
+	cmd.Env = append(serverEnv(os.Environ()), cfg.Env...)
+	out, err := cmd.CombinedOutput()
+	if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() <= 0 {
+		return ""
+	}
+	return strings.TrimSpace(strings.TrimPrefix(string(out), cfg.Binary+": "))
+}
 
 // tail keeps the last lines a process wrote on stderr, to say why it
 // failed.

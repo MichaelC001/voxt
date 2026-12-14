@@ -6,6 +6,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/hehehai/VoxtMini/internal/asr"
@@ -96,7 +97,7 @@ func TestDeviceOverrideModes(t *testing.T) {
 			Audio:   spy,
 			Devices: devs,
 			Text:    &fakeText{},
-			Resolve: func(context.Context, Kind, settings.Settings) (Services, error) {
+			Resolve: func(context.Context, ModelNeeds, settings.Settings) (Services, error) {
 				return Services{ASR: &fakeFile{text: "hello world"}}, nil
 			},
 			Settings:   func() settings.Settings { return s },
@@ -251,7 +252,7 @@ func TestDeviceOverrideModes(t *testing.T) {
 			Audio: spy,
 			Text:  &fakeText{},
 			Copy:  func(text string) error { copied = text; return nil },
-			Resolve: func(context.Context, Kind, settings.Settings) (Services, error) {
+			Resolve: func(context.Context, ModelNeeds, settings.Settings) (Services, error) {
 				return Services{ASR: &fakeFile{text: "copied text"}}, nil
 			},
 			Settings: func() settings.Settings { return s },
@@ -270,4 +271,86 @@ func TestDeviceOverrideModes(t *testing.T) {
 		}
 		_ = asr.SampleRate
 	})
+}
+
+// lateDeviceAudio delivers queued notifications only once StopGrace (or
+// explicit cancellation) has already cancelled the capture context.
+type lateDeviceAudio struct{ fellBack bool }
+
+func (lateDeviceAudio) Stop(context.Context, string) error { return nil }
+
+func (a lateDeviceAudio) Record(ctx context.Context, id string, _ proto.CaptureParams, emit func(AudioEvent)) (proto.CaptureResult, error) {
+	<-ctx.Done()
+	device := "usb-mic-uid"
+	if a.fellBack {
+		device = "builtin-uid"
+	}
+	emit(AudioEvent{Started: &proto.CaptureStartedParams{Job: id, Device: device, FellBack: a.fellBack}})
+	for i := range 4 {
+		emit(AudioEvent{PCM: &proto.PCMParams{Job: id, Seq: i, Data: frame}})
+	}
+	return proto.CaptureResult{Frames: 4}, &proto.Error{Code: proto.CodeCancelled}
+}
+
+func TestDeviceOverrideLateStart(t *testing.T) {
+	for _, tc := range []struct {
+		name, fallback      string
+		fellBack, keepAudio bool
+		want                State
+	}{
+		{"reject even when saving audio", DeviceFallbackFail, true, true, Failed},
+		{"reject without saving audio", DeviceFallbackFail, true, false, Failed},
+		{"explicit cancel", DeviceFallbackFail, true, true, Cancelled},
+		{"requested device", DeviceFallbackFail, false, false, Done},
+		{"permitted fallback", DeviceFallbackDefault, true, false, Done},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := &fakeFile{text: "hello"}
+				h := newHarness(t, f, nil, func(c *Config, s *settings.Settings) {
+					c.Audio = lateDeviceAudio{fellBack: tc.fellBack}
+					c.Devices = fakeDevices{fn: func(context.Context) ([]proto.CaptureDevice, error) { return sampleDevices(), nil }}
+					s.Features.Transcribe.Enhance = false
+					s.Features.EndCommand.On = true
+					s.Privacy.KeepHistory, s.Privacy.KeepAudio = true, tc.keepAudio
+				})
+				id, err := h.m.Start(StartRequest{Kind: store.KindTranscribe, Target: slack,
+					DeviceOverride: &DeviceOverride{Query: "usb-mic-uid", Fallback: tc.fallback}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				synctest.Wait() // Record is waiting for cancellation
+				r := h.m.cur
+				if tc.want == Cancelled {
+					h.m.Cancel(id)
+				} else {
+					h.m.Stop(id)
+				}
+				s := h.rec.wait(t)
+				synctest.Wait() // even after Cancel, let Record finish
+				if s.State != tc.want {
+					t.Errorf("end %s, want %s", s.State, tc.want)
+				}
+				if tc.want == Failed {
+					if !s.FellBack || s.Problem == nil || s.Problem.Code != ProblemDevice {
+						t.Errorf("expected device failure: problem %v, fell back %t", s.Problem, s.FellBack)
+					}
+				} else if s.Problem != nil {
+					t.Errorf("unexpected problem %v", s.Problem)
+				}
+				if tc.want == Done {
+					if f.calls != 1 || f.bytes != 4*len(frame) {
+						t.Errorf("ASR calls %d, bytes %d", f.calls, f.bytes)
+					}
+					return
+				}
+				if r.pcm.size() != 0 || r.endw.samples != 0 || f.calls != 0 || !s.HeardAt.IsZero() {
+					t.Errorf("fallback reached session: %d bytes, %d watched samples, %d ASR calls, heard at %v", r.pcm.size(), r.endw.samples, f.calls, s.HeardAt)
+				}
+				if s.Recording || len(h.hist.all()) != 0 || writeFileForTest(t, h.hist.dir, id+".wav") {
+					t.Errorf("kept fallback: recording %t, history %+v", s.Recording, h.hist.all())
+				}
+			})
+		})
+	}
 }

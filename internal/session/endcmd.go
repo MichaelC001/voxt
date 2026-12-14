@@ -4,6 +4,7 @@ import (
 	"strings"
 	"sync"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/hehehai/VoxtMini/internal/asr"
 	"github.com/hehehai/VoxtMini/internal/lang"
@@ -42,36 +43,40 @@ func EndWord(s settings.Settings, locale string) string {
 	return "over"
 }
 
+// Fold the configured word once per recording, not once per partial.
+func endRunes(word string) []rune {
+	return []rune(strings.Map(foldEnd, strings.Join(strings.Fields(word), " ")))
+}
+
 // endTail is where word starts at the end of text (its trailing spaces
 // and punctuation aside), or -1 when text does not end with it. Letters
 // are compared without case and full-width forms; a word in a script
 // with spaces (Latin) must follow a space or punctuation ("takeover" does
 // not end with "over"), one in Chinese or Japanese need not (their text
 // has no spaces).
-func endTail(text, word string) int {
-	w := []rune(foldEnd(strings.Join(strings.Fields(word), " ")))
-	if len(w) == 0 {
+func endTail(text string, word []rune) int {
+	if len(word) == 0 {
 		return -1
 	}
-	r := []rune(text)
-	end := len(r)
-	for end > 0 && endDelim(r[end-1]) {
-		end--
+	// Decode backwards to keep the cost independent of the caption prefix.
+	text = strings.TrimRightFunc(text, endDelim)
+	for i := len(word) - 1; i >= 0; i-- {
+		r, n := utf8.DecodeLastRuneInString(text)
+		if n == 0 || foldEnd(r) != word[i] {
+			return -1
+		}
+		text = text[:len(text)-n]
 	}
-	start := end - len(w)
-	if start < 0 || foldEnd(string(r[start:end])) != string(w) {
+	if r, n := utf8.DecodeLastRuneInString(text); n != 0 && !endDelim(r) && !cjk(word[0]) {
 		return -1
 	}
-	if start > 0 && !endDelim(r[start-1]) && !cjk(w[0]) {
-		return -1
-	}
-	return len(string(r[:start]))
+	return len(text)
 }
 
 // StripEnd takes word (and the punctuation and spaces before it) off the
 // end of text; text unchanged when it does not end with word.
 func StripEnd(text, word string) string {
-	i := endTail(text, word)
+	i := endTail(text, endRunes(word))
 	if i < 0 {
 		return text
 	}
@@ -86,14 +91,12 @@ func cjk(r rune) bool {
 	return unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana)
 }
 
-// foldEnd lowercases s and turns full-width ASCII into ASCII.
-func foldEnd(s string) string {
-	return strings.Map(func(r rune) rune {
-		if r >= 0xFF01 && r <= 0xFF5E {
-			r -= 0xFEE0
-		}
-		return unicode.ToLower(r)
-	}, s)
+// foldEnd lowercases a letter and turns full-width ASCII into ASCII.
+func foldEnd(r rune) rune {
+	if r >= 0xFF01 && r <= 0xFF5E {
+		r -= 0xFEE0
+	}
+	return unicode.ToLower(r)
 }
 
 // endWatch watches a recording for the end command: the live text's tail
@@ -101,7 +104,7 @@ func foldEnd(s string) string {
 // PCM). Goroutine-safe: the stream's reader and the helper's reader call
 // it. stop runs once, when both say so.
 type endWatch struct {
-	word string
+	word []rune
 	stop func()
 
 	mu      sync.Mutex
@@ -114,7 +117,7 @@ type endWatch struct {
 
 // newEndWatch is a watch for word that calls stop.
 func newEndWatch(word string, p vad.Params, stop func()) *endWatch {
-	return &endWatch{word: word, stop: stop, det: vad.NewDetector(asr.SampleRate, p), last: -1}
+	return &endWatch{word: endRunes(word), stop: stop, det: vad.NewDetector(asr.SampleRate, p), last: -1}
 }
 
 // heard takes the live text so far.

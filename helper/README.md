@@ -18,6 +18,7 @@ macOS checks the helper's permissions against VoxtMini.app, its responsible proc
 ## Layout
 
 ```
+swift-wire/                  local Swift package: JSON lines, shared with voxtmini-llm and linked statically
 helper/
   Package.swift              Swift 6, macOS 15, no third-party dependencies
   Sources/VoxtMiniHelperKit/ pure logic, tested without permissions:

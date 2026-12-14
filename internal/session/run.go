@@ -21,7 +21,7 @@ import (
 )
 
 // run is one session. Its fields are the session goroutine's, but for
-// ended (Manager.mu) and what is atomic or a channel.
+// what is atomic, a channel or protected by the manager.
 type run struct {
 	m        *Manager
 	id       string
@@ -30,36 +30,29 @@ type run struct {
 
 	ctx       context.Context // the session's: cancelled by Cancel and at the end
 	cancel    context.CancelFunc
-	cancelled atomic.Bool
+	cancelled atomic.Bool // explicit Cancel (not internal context cleanup)
+	committed bool        // under m.mu: Paste or Copy has started
 	stop      chan struct{}
 	stopOnce  sync.Once
 	pcm       *pcmBuffer
-	ended     bool // guarded by m.mu
 
 	svc   Services
 	terms []store.Term
+	scope *termScope
 	// changes are what the dictionary replaced in the session's text
 	// (spoken), for the history.
 	changes []dict.Change
-	// svcDone gets the services, resolved meanwhile; resolved once r.svc
-	// holds them.
-	svcDone  chan svcResult
-	resolved bool
-	sc       sceneState // app enhancement (scene.go)
+	sc      sceneState // app enhancement (scene.go)
 	// target is Translate's target language (a code).
 	target string
-	// asrLimit is recognition's limit after Stop (Config.asrLimit).
-	asrLimit time.Duration
+	// audioLen sets recognition's limit after Stop and on Retry (Config.asrLimit).
+	audioLen time.Duration
 	// recognitionFailed: the Final failed or found no text; the history
 	// entry keeps the recording for a while (keep), for Retry.
 	recognitionFailed bool
 	// asrDegraded: the Final failed and the session goes on with the
 	// text the stream had (listen); its notice wins over a clean-up's.
 	asrDegraded *Problem
-	// opening: the speech model is still starting (wait.go); micWaitDue
-	// and modelWaitDue: Config.WaitNote has passed while waiting for the
-	// microphone's first audio, or for the speech model after it.
-	opening, micWaitDue, modelWaitDue atomic.Bool
 	// micOn: the microphone gave its first audio (capture.started);
 	// heardCh closes then.
 	micOn   atomic.Bool
@@ -71,41 +64,6 @@ type run struct {
 	// endw watches the recording for the voice end command (endcmd.go);
 	// nil when it is off. Set before the recording starts.
 	endw *endWatch
-	// capCancel cancels the capture job; fallbackMu/fallbackErr record an
-	// abort when DeviceOverride is in fail mode and capture fell back.
-	capCancel   context.CancelFunc
-	fallbackMu  sync.Mutex
-	fallbackErr error
-}
-
-func (r *run) setFallbackErr(err error) {
-	r.fallbackMu.Lock()
-	if r.fallbackErr == nil {
-		r.fallbackErr = err
-	}
-	r.fallbackMu.Unlock()
-}
-
-func (r *run) getFallbackErr() error {
-	r.fallbackMu.Lock()
-	defer r.fallbackMu.Unlock()
-	return r.fallbackErr
-}
-
-type capResult struct {
-	res proto.CaptureResult
-	err error
-}
-
-type svcResult struct {
-	svc   Services
-	terms []store.Term
-	err   error
-}
-
-type openResult struct {
-	st  asr.Stream
-	err error
 }
 
 // streamEnd is a stream's last event: its final result or its error;
@@ -168,7 +126,6 @@ func (r *run) main() {
 	r.logf("info", "start %s in %s", kind, r.req.Target.BundleID)
 
 	if t := r.req.Text; t != nil {
-		r.startServices()
 		if r.awaitServices() {
 			r.write(r.spoken(strings.TrimSpace(t.Raw)), t.Selection)
 		}
@@ -183,40 +140,47 @@ func (r *run) main() {
 			return
 		}
 		if sel != "" {
-			r.startServices()
 			if r.awaitServices() {
 				r.write("", sel)
 			}
 			return
 		}
-		r.m.update(r, func(s *Snapshot) { s.State = Recording })
+		r.m.update(r, func(s *Snapshot) {
+			s.State = Recording
+			if r.req.MicPrompt {
+				s.Waiting = WaitPermission
+			}
+		})
 	case kind == store.KindRewrite && r.canSelect():
 		selDone = make(chan string, 1)
 		go func() { selDone <- r.readSelection() }()
 	}
 
+	r.pcm = newPCMBuffer(r.inHistory())
+	defer func() {
+		if err := r.pcm.discard(); err != nil {
+			r.logf("warning", "spooling the recording: %v", err)
+		}
+	}()
 	raw, ok := r.listen()
 	if !ok {
 		return
 	}
 	text := r.spoken(raw)
-	switch kind {
-	case store.KindTranscribe:
+	if kind == store.KindTranscribe {
 		r.transcribe(text)
-	case store.KindTranslate:
-		r.write(text, "")
-	case store.KindRewrite:
-		sel := ""
-		if selDone != nil {
-			select {
-			case sel = <-selDone:
-			case <-r.ctx.Done():
-				r.endCancelled(nil)
-				return
-			}
-		}
-		r.write(text, sel)
+		return
 	}
+	var sel string
+	if selDone != nil {
+		select {
+		case sel = <-selDone:
+		case <-r.ctx.Done():
+			r.endCancelled(nil)
+			return
+		}
+	}
+	r.write(text, sel)
 }
 
 // finishOpts say how a result is delivered: card, when set, sends it to
@@ -228,31 +192,65 @@ type finishOpts struct {
 	replace bool
 }
 
+// sessionText lets deliver check focus and sanitize the paste first.
+// Only calling the helper to paste commits the session to delivery.
+type sessionText struct {
+	deliver.TextIO
+	r *run
+}
+
+func (io sessionText) Paste(ctx context.Context, p proto.PasteParams) (proto.PasteResult, error) {
+	if !io.r.commitDelivery() {
+		return proto.PasteResult{}, context.Canceled
+	}
+	return io.TextIO.Paste(ctx, p)
+}
+
 // finish delivers result (unless it is a try or empty), keeps the
 // history entry and ends the session.
-func (r *run) finish(st State, problem *Problem, result string, o finishOpts) {
+func (r *run) finish(problem *Problem, result string, o finishOpts) {
 	cfg := r.m.cfg
 	result = r.written(result) // the last guard: the dictionary's terms, any other path
+	if r.req.Card {
+		o.card = deliver.ReasonCard
+	}
 	var dres deliver.Result
+	var copied bool
 	switch {
 	case result == "" || r.req.Try:
 	case r.req.Clipboard:
-		if cfg.Copy != nil {
-			if err := cfg.Copy(deliver.Sanitize(result)); err != nil {
+		if text := deliver.Sanitize(result); cfg.Copy != nil && text != "" {
+			if !r.commitDelivery() {
+				r.endCancelled(nil)
+				return
+			}
+			if err := cfg.Copy(text); err != nil {
 				r.logf("warning", "copy to clipboard: %v", err)
+			} else {
+				copied = true
 			}
 		}
-		dres.Reason = deliver.ReasonNone
+		if !copied {
+			dres.Reason = deliver.ReasonFailed
+		}
 	case o.card != "":
 		dres.Reason = o.card
 		r.m.update(r, func(s *Snapshot) { s.Result, s.Card = result, true })
 	default:
 		r.m.update(r, func(s *Snapshot) { s.State, s.Result = Delivering, result })
 		press := r.press(o.replace) // app enhancement's auto key
-		ctx, cancel := context.WithTimeout(context.Background(), cfg.DeliverTime)
-		dres = deliver.Insert(ctx, cfg.Text, deliver.Request{Text: result, Target: r.req.Target, Press: press, Self: cfg.Self, Activate: cfg.Activate,
+		if r.cancelled.Load() {
+			r.endCancelled(nil)
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.ctx, cfg.DeliverTime)
+		dres = deliver.Insert(ctx, sessionText{cfg.Text, r}, deliver.Request{Text: result, Target: r.req.Target, Press: press, Self: cfg.Self, Activate: cfg.Activate,
 			Replace: o.replace, VerifyMS: deliver.DefaultVerifyMS, KeepClipboard: !r.settings.General.RestoreClipboard})
 		cancel()
+		if r.cancelled.Load() {
+			r.endCancelled(nil)
+			return
+		}
 		if dres.Err != nil {
 			r.logf("warning", "insert: %v", dres.Err)
 		}
@@ -273,10 +271,10 @@ func (r *run) finish(st State, problem *Problem, result string, o finishOpts) {
 	}
 	snap := r.m.Current()
 	total := r.now().Sub(snap.StartedAt)
-	r.m.end(r, st, func(s *Snapshot) {
+	r.m.end(r, Done, func(s *Snapshot) {
 		s.Result, s.Problem = result, problem
 		s.Recording = r.keepsRecording()
-		s.Inserted = dres.Inserted
+		s.Inserted, s.Copied = dres.Inserted, copied
 		if dres.Inserted {
 			s.InsertedInto = dres.To
 		}
@@ -292,7 +290,6 @@ func (r *run) finish(st State, problem *Problem, result string, o finishOpts) {
 // fail ends the session failed before it recorded anything worth keeping.
 func (r *run) fail(p *Problem) {
 	r.cancel()
-	r.logf("warning", "failed: %s: %v", p.Code, p.Err)
 	r.m.end(r, Failed, func(s *Snapshot) { s.Problem = p }, nil)
 }
 
@@ -303,9 +300,8 @@ func (r *run) endFailed(p *Problem, stream asr.Stream, more ...func(*Snapshot)) 
 		stream.Close()
 	}
 	r.cancel()
-	r.logf("warning", "failed: %s: %v", p.Code, p.Err)
 	total := r.now().Sub(r.m.Current().StartedAt)
-	audio := asr.Duration(r.pcm.bytes(), asr.SampleRate)
+	audio := pcmDuration(r.pcm.size())
 	r.m.end(r, Failed, func(s *Snapshot) {
 		s.Problem = p
 		s.Timings.Total = total
@@ -326,47 +322,41 @@ func (r *run) endCancelled(stream asr.Stream) {
 		stream.Close()
 	}
 	r.cancel()
-	r.logf("info", "cancelled")
 	r.m.end(r, Cancelled, nil, nil)
 }
 
 // asrProblem classifies a speech model's error.
 func (r *run) asrProblem(err error) *Problem {
-	if r.cancelled.Load() {
-		return &Problem{Code: ProblemInternal, Err: context.Canceled}
-	}
 	return &Problem{Code: ProblemASR, Err: err}
 }
 
 func (r *run) ctxErr(ctx context.Context) error {
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		return &asr.Error{Kind: asr.KindTimeout, Detail: fmt.Sprintf("no result within %v (%v of audio)", r.asrLimit, asr.Duration(r.pcm.bytes(), asr.SampleRate).Round(time.Second)), Retryable: true}
+		return &asr.Error{Kind: asr.KindTimeout, Detail: fmt.Sprintf("no result within %v (%v of audio)", r.m.cfg.asrLimit(r.audioLen), r.audioLen.Round(time.Second)), Retryable: true}
 	}
 	return &asr.Error{Kind: asr.KindCancelled, Detail: "cancelled"}
 }
 
-func (r *run) timeoutProblem(ctx context.Context) *Problem {
-	return &Problem{Code: ProblemASR, Err: r.ctxErr(ctx)}
+func (r *run) inHistory() bool {
+	return !r.req.Try && r.m.cfg.History != nil && r.settings.Privacy.KeepHistory
 }
 
 // keep writes the history entry of an ended session (and its recording),
 // when the settings keep history. Not for tries.
 func (r *run) keep(s Snapshot, status store.Status) {
 	cfg := r.m.cfg
-	if r.req.Try || cfg.History == nil || !r.settings.Privacy.KeepHistory {
+	if !r.inHistory() {
 		return
 	}
 	e := store.Entry{
 		ID: r.id, Kind: r.req.Kind, CreatedAt: s.StartedAt, Status: status,
 		AppBundle: s.Target.BundleID, AppName: s.Target.Name,
-		RawText: s.Raw, Result: s.Result, SourceText: s.Selection, TargetLang: s.TargetLanguage,
+		Result: s.Result, SourceText: s.Selection, TargetLang: s.TargetLanguage,
 		ASRProvider: s.ASR.ID, ASRModel: s.ASR.Model, LLMProvider: s.LLM.ID, LLMModel: s.LLM.Model,
 		AudioMS: s.Timings.Audio.Milliseconds(), SentMS: s.Timings.Sent.Milliseconds(), ASRMS: s.Timings.ASR.Milliseconds(), LLMMS: s.Timings.LLM.Milliseconds(),
-		TotalMS: s.Timings.Total.Milliseconds(), DSP: s.DSP, GainDB: s.GainDB, Corrections: corrections(r.changes),
+		TotalMS: s.Timings.Total.Milliseconds(), DSP: s.DSP, GainDB: s.GainDB,
 	}
-	if r.req.Kind == store.KindRewrite {
-		e.PromptText, e.RawText = s.Raw, "" // the spoken instruction
-	}
+	r.saveSpeech(&e, s.Raw)
 	if s.Timings.LLM == 0 {
 		e.LLMProvider, e.LLMModel = "", ""
 	}
@@ -385,7 +375,7 @@ func (r *run) keep(s Snapshot, status store.Status) {
 		if to := s.InsertedInto; to.PID != 0 && to.PID != s.Target.PID {
 			e.InsertedBundle, e.InsertedName = to.BundleID, to.Name // where it went; the app and the rule stay the start app's
 		}
-	case r.req.Clipboard:
+	case s.Copied:
 		e.Delivery = "copy"
 	case s.Card:
 		e.Delivery = "card"
@@ -393,34 +383,55 @@ func (r *run) keep(s Snapshot, status store.Status) {
 	if s.Problem != nil && s.Problem.Err != nil {
 		e.Error = s.Problem.Err.Error()
 	}
+	var temporary string
 	if s.Recording {
 		name := r.id + ".wav"
 		dir := cfg.History.AudioDir()
-		if err := os.MkdirAll(dir, 0o755); err == nil {
-			if err := os.WriteFile(filepath.Join(dir, name), asr.WAV(r.pcm.bytes(), asr.SampleRate), 0o644); err == nil {
-				e.Audio = name
-				if !r.settings.Privacy.KeepAudio {
-					e.AudioUntil = r.now().Add(cfg.AudioRetention)
-					r.logf("info", "recognition failed: the recording is kept until %s, for Retry", e.AudioUntil.Format(time.DateTime))
-				}
-			} else {
-				r.logf("warning", "keeping the recording: %v", err)
+		if err := r.pcm.save(dir, name); err != nil {
+			r.logf("warning", "keeping the recording: %v", err)
+		} else {
+			e.Audio = name
+			if !r.settings.Privacy.KeepAudio {
+				temporary = filepath.Join(dir, name)
+				e.AudioUntil = r.now().Add(cfg.AudioRetention)
+				r.logf("info", "recognition failed: the recording is kept until %s, for Retry", e.AudioUntil.Format(time.DateTime))
 			}
 		}
 	}
+	// A retry copy with no history row would never expire. Leave a
+	// recording the user explicitly chose to keep recoverable on disk.
+	if r.putHistory(e) != nil && temporary != "" {
+		if err := os.Remove(temporary); err != nil {
+			r.logf("warning", "removing the untracked recording: %v", err)
+		}
+	}
+}
+
+func (r *run) saveSpeech(e *store.Entry, raw string) {
+	e.Corrections = corrections(r.changes)
+	if e.Kind == store.KindRewrite {
+		e.PromptText = raw // the spoken instruction
+	} else {
+		e.RawText = raw
+	}
+}
+
+// A history write outlives the session or retry that made it.
+func (r *run) putHistory(e store.Entry) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if err := cfg.History.Put(ctx, e); err != nil {
+	err := r.m.cfg.History.Put(ctx, e)
+	if err != nil {
 		r.logf("error", "history: %v", err)
 	}
+	return err
 }
 
 // keepsRecording reports whether the session's history entry keeps the
 // recording: the settings keep recordings, or recognition failed (for
 // a while: Config.AudioRetention). Not for tries.
 func (r *run) keepsRecording() bool {
-	cfg := r.m.cfg
-	if r.req.Try || r.req.Text != nil || cfg.History == nil || !r.settings.Privacy.KeepHistory || len(r.pcm.bytes()) == 0 {
+	if !r.inHistory() || r.pcm == nil || r.pcm.size() == 0 {
 		return false
 	}
 	return r.settings.Privacy.KeepAudio || r.recognitionFailed

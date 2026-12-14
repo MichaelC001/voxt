@@ -4,6 +4,20 @@ import XCTest
 /// textio.paste's check: a change in what both readings tell is an
 /// insert; nothing to compare is unknown, never unchanged.
 final class PasteCheckTests: XCTestCase {
+    func testFocusLengthAvoidsCopyingText() {
+        var reads = 0
+        func value() -> String? { reads += 1; return "文🙂" }
+        for count in [0, 5, 1_000_000] {
+            XCTAssertEqual(PasteChecker.focusLength(secure: false, count: count, value: value), count)
+            XCTAssertEqual(PasteChecker.focusLength(secure: true, count: count, value: value), 0)
+        }
+        XCTAssertEqual(PasteChecker.focusLength(secure: true, count: nil, value: value), 0)
+        XCTAssertEqual(reads, 0)
+        XCTAssertEqual(PasteChecker.focusLength(secure: false, count: nil, value: value), 3)
+        XCTAssertEqual(PasteChecker.focusLength(secure: false, count: -1, value: value), 3)
+        XCTAssertEqual(reads, 2)
+    }
+
     private let caret0 = TextRange(location: 0, length: 0)
 
     func testCompare() {

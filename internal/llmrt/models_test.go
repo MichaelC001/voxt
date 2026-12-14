@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -189,6 +190,12 @@ func TestFind(t *testing.T) {
 	t.Setenv(EnvBin, "")
 	if Find(dir, true) != "" {
 		t.Error("found nothing as something")
+	}
+	dev := filepath.Join(dir, runtime.GOOS+"-"+runtime.GOARCH, "llm", BinName)
+	os.MkdirAll(filepath.Dir(dev), 0o755)
+	os.WriteFile(dev, nil, 0o755)
+	if got := Find(dir, true); got != dev {
+		t.Errorf("platform fallback = %q, want %q", got, dev)
 	}
 	bin := filepath.Join(dir, "llm", BinName)
 	os.MkdirAll(filepath.Dir(bin), 0o755)

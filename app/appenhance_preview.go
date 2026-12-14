@@ -16,13 +16,13 @@ import (
 	"github.com/hehehai/VoxtMini/internal/uitext"
 )
 
-func (a *app) aePreviewCard() {
+func (a *app) aePreviewCard(g appctx.Group, m appctx.Match) {
 	c := ui.Current()
 	t := curTheme(c)
 	k := tok(t)
-	app := a.previewApp()
+	app := m.App
 	pv := a.aePrev
-	browser := appctx.IsBrowser(app.BundleID, a.prefs.AppEnhancement.Browsers)
+	browser := pv.Browser
 	fillCard().Style(s.Padding(px(t, sp3), px(t, sp4)), s.Gap(px(t, sp2))).Children(func() {
 		ui.Row().Style(s.Gap(px(t, sp2)), s.Align(s.Center)).Children(func() {
 			if app.BundleID == "" {
@@ -50,16 +50,17 @@ func (a *app) aePreviewCard() {
 		if app.BundleID == "" {
 			return
 		}
+		ad, okAddr := appctx.ParseAddress(pv.URL)
 		if browser {
 			addr := ""
 			switch {
-			case pv.app != app || pv.reading:
+			case pv.reading:
 				addr = i18n.T("Reading the address…")
-			case pv.url != "":
-				if ad, ok := appctx.ParseAddress(pv.url); ok {
+			case pv.URL != "":
+				if okAddr {
 					addr = ad.String()
 				} else {
-					addr = pv.url
+					addr = pv.URL
 				}
 			case !a.helperReady():
 				addr = i18n.T("The helper is not running: the address cannot be read.")
@@ -68,7 +69,6 @@ func (a *app) aePreviewCard() {
 			}
 			truncText(addr).Style(s.FontSize(px(t, fsCaption)), s.TextColor(k.Text2))
 		}
-		m := a.previewMatch()
 		ui.Row().Style(s.Gap(px(t, sp2)), s.Align(s.Center)).Children(func() {
 			if m.Matched() {
 				ui.Icon(icons.Target.Linear).Style(s.Width(px(t, 14)), s.Height(px(t, 14)), s.TextColor(k.Accent), s.NoShrink(true))
@@ -77,13 +77,11 @@ func (a *app) aePreviewCard() {
 				ui.Text(i18n.T("No group matches.")).Style(s.FontSize(px(t, fsCaption)), s.TextColor(k.Text2), s.Grow(1), s.MinWidth(0))
 			}
 		})
-		g, i := a.aeGroup()
-		if i < 0 {
+		if g.ID == "" {
 			return
 		}
 		addApp := !g.HasApp(app.BundleID)
-		ad, okAddr := appctx.ParseAddress(pv.url)
-		addSite := okAddr && browser && pv.app == app && !slices.ContainsFunc(g.URLs, func(u string) bool { return appctx.MatchPattern(u, ad) })
+		addSite := okAddr && browser && !slices.ContainsFunc(g.URLs, func(u string) bool { return appctx.MatchPattern(u, ad) })
 		if !addApp && !addSite {
 			return
 		}

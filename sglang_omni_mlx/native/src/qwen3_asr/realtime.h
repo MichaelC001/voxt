@@ -5,6 +5,7 @@
 
 #include <condition_variable>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -80,6 +81,11 @@ public:
 
   bool Handle(const nlohmann::json &message) override;
 
+  // The one HTTP Final may take the first segment's completed windows.
+  // The worker alone reads and writes the MLX arrays behind the pointer.
+  std::shared_ptr<AudioWindowCache> TakeWindows(const std::string &id);
+
+
 private:
   struct Segment {
     int segment_id = 0;
@@ -89,6 +95,7 @@ private:
     int decode_count = 0;
     std::string transcript;
     std::string last_text;
+    std::shared_ptr<AudioWindowCache> windows;
   };
 
   void Append(const nlohmann::json &audio);
@@ -110,6 +117,7 @@ private:
   TranscriptionWorker &worker_;
   const Qwen3ASRTranscriber &transcriber_;
   const RealtimeSettings settings_;
+  const std::string session_id_;
 
   // Session state; refreshes finish on the worker thread.
   std::mutex mutex_;

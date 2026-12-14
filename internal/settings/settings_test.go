@@ -38,17 +38,34 @@ func TestMigrate(t *testing.T) {
 	}
 }
 
+func TestMigrateIcons(t *testing.T) {
+	for _, doc := range []string{
+		`{"version":1,"general":{"menuBar":false}}`,
+		`{"version":4,"general":{"menuBar":false,"showInDock":false}}`,
+	} {
+		s, err := Migrate([]byte(doc))
+		if err != nil || s.General.MenuBar || s.General.ShowInDock || !s.General.CloseToTray {
+			t.Errorf("%s: %+v, %v", doc, s.General, err)
+		}
+	}
+}
+
 // docs is a Documents in memory that can fail.
 type docs struct {
-	memDocs
+	data []byte
 	fail error
 }
 
-func (d *docs) Put(ctx context.Context, key string, doc []byte) error {
+func (d *docs) Get(context.Context, string) ([]byte, bool, error) {
+	return d.data, d.data != nil, nil
+}
+
+func (d *docs) Put(_ context.Context, _ string, doc []byte) error {
 	if d.fail != nil {
 		return d.fail
 	}
-	return d.memDocs.Put(ctx, key, doc)
+	d.data = doc
+	return nil
 }
 
 func TestStore(t *testing.T) {
@@ -102,7 +119,7 @@ func TestStore(t *testing.T) {
 	}
 	// A broken document: defaults, and an error to log.
 	d.fail = nil
-	d.memDocs.Put(ctx, Key, []byte("{"))
+	d.Put(ctx, Key, []byte("{"))
 	broken, err := Open(ctx, d, nil)
 	if err == nil || !reflect.DeepEqual(broken.Get(), Defaults()) {
 		t.Errorf("broken: %+v %v", broken.Get(), err)
@@ -111,7 +128,14 @@ func TestStore(t *testing.T) {
 
 func TestMemory(t *testing.T) {
 	s := NewMemory()
-	s.Update(context.Background(), func(s *Settings) { s.Audio.Sounds = false })
+	s.Update(context.Background(), func(s *Settings) {
+		s.Audio.Sounds = false
+		s.Updates.Beta = new(true)
+	})
+	*s.Get().Updates.Beta = false
+	if !*s.Get().Updates.Beta {
+		t.Error("Get shared the update preference")
+	}
 	if s.Get().Audio.Sounds {
 		t.Error("not updated")
 	}

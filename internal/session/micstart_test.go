@@ -154,11 +154,11 @@ func TestColdStartDefersResolveUntilFirstAudio(t *testing.T) {
 		s.Audio.VAD.Off = true
 		s.Audio.Clean.Off = true
 		base := c.Resolve
-		c.Resolve = func(ctx context.Context, kind Kind, set settings.Settings) (Services, error) {
+		c.Resolve = func(ctx context.Context, needs ModelNeeds, set settings.Settings) (Services, error) {
 			if resolveCalls.Add(1) == 1 {
 				close(resolveCalled)
 			}
-			return base(ctx, kind, set)
+			return base(ctx, needs, set)
 		}
 	})
 	h.audio = ga.fakeAudio
@@ -235,7 +235,7 @@ func TestColdStartStopWhileResolveInFlight(t *testing.T) {
 		s.Audio.VAD.Off = true
 		s.Audio.Clean.Off = true
 		base := c.Resolve
-		c.Resolve = func(ctx context.Context, kind Kind, set settings.Settings) (Services, error) {
+		c.Resolve = func(ctx context.Context, needs ModelNeeds, set settings.Settings) (Services, error) {
 			select {
 			case resolveStarted <- struct{}{}:
 			default:
@@ -245,7 +245,7 @@ func TestColdStartStopWhileResolveInFlight(t *testing.T) {
 			case <-ctx.Done():
 				return Services{}, ctx.Err()
 			}
-			return base(ctx, kind, set)
+			return base(ctx, needs, set)
 		}
 	})
 
@@ -302,9 +302,9 @@ func TestColdStartNonRecordingResolvesImmediately(t *testing.T) {
 		h := newHarness(t, nil, model, func(c *Config, _ *settings.Settings) {
 			c.Audio = noRecordAudio{t}
 			base := c.Resolve
-			c.Resolve = func(ctx context.Context, kind Kind, s settings.Settings) (Services, error) {
+			c.Resolve = func(ctx context.Context, needs ModelNeeds, s settings.Settings) (Services, error) {
 				resolveCalls.Add(1)
-				return base(ctx, kind, s)
+				return base(ctx, needs, s)
 			}
 		})
 		if _, err := h.m.Start(StartRequest{
@@ -330,9 +330,9 @@ func TestColdStartNonRecordingResolvesImmediately(t *testing.T) {
 			c.Audio = noRecordAudio{t}
 			c.Select = &fakeSelector{text: "bonjour"}
 			base := c.Resolve
-			c.Resolve = func(ctx context.Context, kind Kind, s settings.Settings) (Services, error) {
+			c.Resolve = func(ctx context.Context, needs ModelNeeds, s settings.Settings) (Services, error) {
 				resolveCalls.Add(1)
-				return base(ctx, kind, s)
+				return base(ctx, needs, s)
 			}
 		})
 		if _, err := h.m.Start(StartRequest{

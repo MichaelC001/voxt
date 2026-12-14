@@ -37,6 +37,13 @@ func (l *limiter) do(x float64) float64 {
 	return x * l.g
 }
 
+func output(dst []byte, samples int) []byte {
+	if cap(dst) < samples*2 {
+		return make([]byte, samples*2)
+	}
+	return dst[:samples*2]
+}
+
 func sample(pcm []byte, i int) float64 {
 	return float64(int16(binary.LittleEndian.Uint16(pcm[i*2:])))
 }
@@ -88,7 +95,7 @@ func Measure(pcm []byte, rate int, an vad.Analysis, vp vad.Params) (speechDB, pe
 	frame := max(rate*vp.FrameMS/1000, 1)
 	n := len(pcm) / 2
 	var sum float64
-	var peaks []float64
+	peaks := make([]float64, 0, n/frame)
 	for _, s := range an.Segments {
 		for at := max(s.Start, 0); at+frame <= min(s.End, n); at += frame {
 			f := pcm[at*2 : (at+frame)*2]
@@ -130,26 +137,36 @@ type File struct {
 // gain rather than a following one: the speech model hears it at once,
 // so the gain can be measured on all of it and cannot pump.
 func ProcessFile(pcm []byte, rate int, p Params, vp vad.Params) File {
+	return processFileInto([]byte{}, pcm, rate, p, vp)
+}
+
+// ProcessFileInPlace is ProcessFile for a caller that owns pcm. It overwrites
+// pcm and returns it in File.PCM, dropping an odd last byte.
+func ProcessFileInPlace(pcm []byte, rate int, p Params, vp vad.Params) File {
+	return processFileInto(pcm, pcm, rate, p, vp)
+}
+
+func processFileInto(dst, pcm []byte, rate int, p Params, vp vad.Params) File {
 	if rate <= 0 {
 		rate = DefaultRate
 	}
 	p = p.Resolved()
 	var rep Report
-	out := pcm
+	// Analyze the original before the filter can overwrite it.
+	an := vad.Analyze(pcm, rate, vp)
+	both := an
+	out := output(dst, len(pcm)/2)
 	if !p.HighPassOff {
 		hp := NewHighPass(rate, p.HighPassHz)
-		out = hp.Process(pcm)
+		pcm = hp.ProcessInto(out, pcm)
 		rep.HighPass, rep.Clipped = true, hp.Clipped
-	}
-	an := vad.Analyze(out, rate, vp)
-	both := an
-	if rep.HighPass {
-		both = vad.Merge(an, vad.Analyze(pcm, rate, vp))
+		an = vad.Analyze(pcm, rate, vp)
+		both = vad.Merge(an, both)
 	}
 	rep.FloorDB = an.FloorDB
 	rep.SpeechDB, rep.PeakDB = minDB, minDB
 	if an.Speech {
-		rep.SpeechDB, rep.PeakDB = Measure(out, rate, an, vp)
+		rep.SpeechDB, rep.PeakDB = Measure(pcm, rate, an, vp)
 	}
 	if !p.LevelOff {
 		rep.Level = true
@@ -157,17 +174,17 @@ func ProcessFile(pcm []byte, rate int, p Params, vp vad.Params) File {
 		rep.MinGainDB, rep.MaxGainDB = rep.GainDB, rep.GainDB
 		g := dbToGain(rep.GainDB)
 		lim := newLimiter(rate, p.CeilingDB, p.ReleaseMS)
-		dst := make([]byte, len(pcm)/2*2)
-		for i := range len(dst) / 2 {
-			put(dst, i, lim.do(sample(out, i)*g))
+		for i := range len(out) / 2 {
+			put(out, i, lim.do(sample(pcm, i)*g))
 		}
-		out, rep.Limited = dst, lim.n
-	}
-	if !rep.HighPass && !rep.Level {
-		out = append([]byte(nil), pcm[:len(pcm)/2*2]...)
+		rep.Limited = lim.n
+	} else if !rep.HighPass {
+		copy(out, pcm)
 	}
 	return File{PCM: out, Analysis: both, Filtered: an, Report: rep}
 }
+
+type frameLevel struct{ level, peak float64 }
 
 // Leveler is the level stage of a stream (the speech model hears the
 // recording as it is spoken): it follows the speech's level with its own
@@ -185,13 +202,11 @@ func ProcessFile(pcm []byte, rate int, p Params, vp vad.Params) File {
 type Leveler struct {
 	p                Params
 	vp               vad.Params
-	rate, frame      int
+	frame            int
 	det              *vad.Detector
 	pend             []byte
-	recent           []float64 // the last frames' levels while not in speech, newest last
-	recentPk         []float64 // and their peaks
+	recent           []frameLevel // possible onset frames, newest last
 	onsetN           int
-	speaking         bool
 	n                int     // speech frames measured
 	initN            int     // frames averaged before tracking
 	pow              float64 // the speech's mean power
@@ -203,7 +218,6 @@ type Leveler struct {
 	rise, fall, fast float64 // per-sample smoothing
 	lim              limiter
 	rep              Report
-	hasMin           bool
 }
 
 // minSpeechFrames are the frames of speech measured before a gain.
@@ -222,7 +236,6 @@ func NewLeveler(rate int, p Params, vp vad.Params) *Leveler {
 	return &Leveler{
 		p:        p,
 		vp:       vp,
-		rate:     rate,
 		frame:    max(rate*vp.FrameMS/1000, 1),
 		det:      vad.NewDetector(rate, vp),
 		onsetN:   max((vp.OnsetMS+vp.FrameMS/2)/vp.FrameMS, 1),
@@ -241,13 +254,16 @@ func NewLeveler(rate int, p Params, vp vad.Params) *Leveler {
 // Process measures chunk (PCM16 mono; an odd last byte is dropped), then
 // returns it turned up or down and limited, as a new slice.
 func (l *Leveler) Process(chunk []byte) []byte {
+	return l.ProcessInto([]byte{}, chunk)
+}
+
+// ProcessInto is Process reusing dst when it has room. dst and chunk must
+// be disjoint or start at the same byte: measurement precedes all writes.
+func (l *Leveler) ProcessInto(dst, chunk []byte) []byte {
 	l.measure(chunk)
-	fast := false
-	if !l.started && l.n >= minSpeechFrames {
-		l.started, fast = true, true
-	}
+	fast := !l.started && l.n >= minSpeechFrames
 	n := len(chunk) / 2
-	out := make([]byte, n*2)
+	out := output(dst, n)
 	for i := range n {
 		c := l.rise
 		switch {
@@ -259,10 +275,9 @@ func (l *Leveler) Process(chunk []byte) []byte {
 		l.g += (l.want - l.g) * c
 		put(out, i, l.lim.do(sample(chunk, i)*dbToGain(l.g)))
 	}
-	if l.started {
-		if !l.hasMin {
-			l.rep.MinGainDB, l.rep.MaxGainDB, l.hasMin = l.g, l.g, true
-		}
+	if fast {
+		l.rep.MinGainDB, l.rep.MaxGainDB, l.started = l.g, l.g, true
+	} else if l.started {
 		l.rep.MinGainDB, l.rep.MaxGainDB = min(l.rep.MinGainDB, l.g), max(l.rep.MaxGainDB, l.g)
 	}
 	return out
@@ -276,30 +291,21 @@ func (l *Leveler) measure(chunk []byte) {
 	off := 0
 	for ; off+fb <= len(l.pend); off += fb {
 		f := l.pend[off : off+fb]
-		e, pk := vad.LevelDB(f), peakDB(f)
+		l.recent = append(l.recent, frameLevel{vad.LevelDB(f), peakDB(f)})
 		l.det.Write(f)
-		sp := l.det.Speaking()
-		floor := l.det.FloorDB()
-		if sp && !l.speaking {
-			// The frames of the onset, before the detector was sure.
-			for i, re := range l.recent {
-				if isSpeechFrame(re, floor, l.vp) {
-					l.add(re, l.recentPk[i])
-				}
-			}
-		}
-		l.speaking = sp
-		if sp {
-			l.recent, l.recentPk = l.recent[:0], l.recentPk[:0]
-			if isSpeechFrame(e, floor, l.vp) {
-				l.add(e, pk)
-			}
-		} else {
-			l.recent, l.recentPk = append(l.recent, e), append(l.recentPk, pk)
+		if !l.det.Speaking() {
 			if len(l.recent) > l.onsetN {
-				l.recent, l.recentPk = l.recent[1:], l.recentPk[1:]
+				l.recent = l.recent[1:]
+			}
+			continue
+		}
+		// At onset, include the frames before the detector was sure.
+		for _, r := range l.recent {
+			if isSpeechFrame(r.level, l.det.FloorDB(), l.vp) {
+				l.add(r.level, r.peak)
 			}
 		}
+		l.recent = l.recent[:0]
 	}
 	l.pend = l.pend[:copy(l.pend, l.pend[off:])]
 	l.rep.FloorDB = l.det.FloorDB()

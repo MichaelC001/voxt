@@ -123,7 +123,7 @@ func (a *ASR) Transcribe(ctx context.Context, req asr.FileRequest) (asr.Result, 
 	}
 	defer l.release()
 	start := time.Now()
-	text, language, err := a.final(ctx, l, pcm, a.hint(req.Lang, req.Others), a.spec.ASR.contextBias(req.Hints, req.Prompt))
+	text, language, err := a.final(ctx, l, pcm, a.hint(req.Lang, req.Others), a.spec.ASR.contextBias(req.Hints, req.Prompt), "")
 	if err != nil {
 		return asr.Result{}, err
 	}
@@ -158,7 +158,7 @@ func filePCM(req asr.FileRequest) ([]byte, error) {
 // joined as they come (its text carries its own spaces); the trimmed
 // texts of the others are joined as their server joins its windows
 // (joinParts: a space between words of spaced scripts).
-func (a *ASR) final(ctx context.Context, l *lease, pcm []byte, language string, b bias) (string, string, error) {
+func (a *ASR) final(ctx context.Context, l *lease, pcm []byte, language string, b bias, session string) (string, string, error) {
 	t := a.spec.ASR
 	budget := t.tokenBudget(asr.Duration(pcm, sampleRate))
 	var parts []string
@@ -167,11 +167,12 @@ func (a *ASR) final(ctx context.Context, l *lease, pcm []byte, language string, 
 			break
 		}
 		req := finalRequest{kind: a.spec.Kind, pcm: c.pcm, language: language, context: b.context, maxTokens: budget,
-			layout: t.AudioLayout, temperature: a.temperature()}
+			layout: t.AudioLayout, temperature: a.temperature(), session: session}
 		r, err := transcribe(ctx, l, req, a.rt.cfg.StallTimeout)
 		if err != nil {
 			return "", "", err
 		}
+		req.session, session = "", "" // never replay a handoff for an echo check or another chunk
 		r.text = a.trimEcho(ctx, l, req, r.text, r.length, b.terms)
 		budget -= r.tokens
 		if language == "" {

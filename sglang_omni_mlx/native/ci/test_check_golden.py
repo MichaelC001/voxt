@@ -59,12 +59,10 @@ def test_an_empty_golden_file_fails() -> None:
     ]
 
 
-def test_moss_tags_are_dropped_before_scoring() -> None:
-    text = "[0.00][S01] Hello [sniff] world.[1.25][1.30][S02]你好[2.00]"
-    assert (
-        check_golden.spoken_text(text, "moss_transcribe_diarize") == "Hello world. 你好"
-    )
-    assert check_golden.spoken_text("[S01] kept", None) == "[S01] kept"
+def test_score_keeps_bracketed_text() -> None:
+    manifest = {"c": {"reference": "[S01] kept", "lang": "en", "stratum": "short"}}
+    assert check_golden.quality(manifest, {"c": "[S01] kept"})["wer_en"] == 0.0
+    assert check_golden.quality(manifest, {"c": "kept"})["wer_en"] == 0.5
 
 
 def test_a_pending_baseline_reports_no_delta() -> None:

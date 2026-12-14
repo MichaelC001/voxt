@@ -6,7 +6,7 @@ package main
 // their size, export and deleting them all (internal/recordings).
 //
 // The clean-up runs at the start, after each change of the history (a
-// new entry: historyChanged's observers, events.go), when its setting
+// new entry: historyChanged), when its setting
 // changes and once a day (history_retry.go's sweep). Each entry it deletes goes with its recording, kept or kept
 // for a while (a failed recognition's); the history's observers hear of
 // it.
@@ -88,8 +88,7 @@ func (a *app) pruneHistory() {
 			}
 			if n > 0 {
 				log.Printf("history: the clean-up deleted %d entries", n)
-				hs.usageFor = "" // the dialog measures again
-				a.historyChanged()
+				a.refreshHistory()
 			}
 			if hs.pruneAgain {
 				hs.pruneAgain = false
@@ -102,38 +101,55 @@ func (a *app) pruneHistory() {
 // askCleanup saves a new clean-up setting, after asking when it would
 // delete entries now (the dialog's question shows their number).
 func (a *app) askCleanup(next settings.History) {
+	hs := &a.histSet
+	hs.formFor, hs.pruneTo, hs.pruneDone = "asking", &next, false
 	rt := retention(next, time.Now())
 	h := a.lib.store.History()
 	a.async(func() {
 		n, err := h.CountPrune(context.Background(), rt)
-		a.post(func() {
-			hs := &a.histSet
+		a.dispatch(func() {
+			if hs.pruneTo != &next {
+				return // a newer choice superseded this one
+			}
+			if hs.pruneDone {
+				hs.pruneTo, hs.pruneDone = nil, false
+				if err == nil && n == 0 {
+					a.saveCleanup(next)
+				}
+				return // never show a late confirmation, even after reopening
+			}
+			if !hs.open || hs.formFor != "asking" {
+				return
+			}
 			if err != nil {
 				a.toast(i18n.T("Could not read the history: %v", err))
 				hs.formFor = "" // the controls show the setting again
+			} else if n > 0 {
+				hs.pruneAsk, hs.pruneN = true, n
+			} else {
+				a.saveCleanup(next)
 				return
 			}
-			if n > 0 {
-				hs.pruneAsk, hs.pruneN, hs.pruneTo = true, n, next
-				return
-			}
-			a.saveCleanup(next)
+			a.bump()
 		})
 	})
 }
 
 // saveCleanup saves the clean-up's part of h (the folder stays).
 func (a *app) saveCleanup(h settings.History) {
+	a.histSet.formFor, a.histSet.pruneTo, a.histSet.pruneDone = "", nil, false
 	a.updateSettings(func(s *settings.Settings) {
 		s.History.CleanupOff, s.History.KeepDays, s.History.KeepCount = h.CleanupOff, h.KeepDays, h.KeepCount
 	})
-	a.histSet.formFor = ""
 }
 
 // applyAudioDir makes the saved recordings folder the store's, or, when
 // it is missing (a drive not connected), the default one until it is
 // back: the dialog and the History page say so.
 func (a *app) applyAudioDir() {
+	hs := &a.histSet
+	hs.dirSeq++
+	seq := hs.dirSeq
 	dir := a.prefs.History.AudioDir
 	h := a.lib.store.History()
 	a.async(func() {
@@ -144,10 +160,14 @@ func (a *app) applyAudioDir() {
 				log.Printf("history: the recordings folder %s is not available: recording into %s", dir, h.DefaultAudioDir())
 			}
 		}
-		h.SetAudioDir(use)
-		a.post(func() {
-			if a.prefs.History.AudioDir == dir {
-				a.histSet.audioMissing = missing
+		a.dispatch(func() {
+			if hs.dirSeq != seq || a.prefs.History.AudioDir != dir {
+				return
+			}
+			h.SetAudioDir(use) // memory only; never undo a newer check or move
+			if hs.audioMissing != missing {
+				hs.audioMissing, hs.usage = missing, nil
+				a.bump()
 			}
 		})
 	})
@@ -156,21 +176,20 @@ func (a *app) applyAudioDir() {
 // loadRecordingUsage measures the recordings for the dialog.
 func (a *app) loadRecordingUsage() {
 	hs := &a.histSet
-	hs.usageSeq++
-	seq := hs.usageSeq
-	hs.usageFor = "loading"
+	u := &recordingUsage{}
+	hs.usage = u
 	h := a.lib.store.History()
 	a.async(func() {
 		n, bytes, err := recordings.Usage(context.Background(), h)
-		a.post(func() {
-			hs := &a.histSet
-			if seq != hs.usageSeq {
+		a.dispatch(func() {
+			if hs.usage != u || !hs.open {
 				return
 			}
-			hs.usageN, hs.usageBytes, hs.usageFor = n, bytes, "done"
 			if err != nil {
-				hs.usageN, hs.usageBytes = -1, 0
+				n, bytes = -1, 0
 			}
+			u.n, u.bytes, u.done = n, bytes, true
+			a.bump()
 		})
 	})
 }
@@ -181,13 +200,25 @@ func (a *app) startWork(what string) (context.Context, func(done, total int)) {
 	ctx, cancel := context.WithCancel(context.Background())
 	hs := &a.histSet
 	hs.busy, hs.done, hs.total, hs.cancel = what, 0, 0, cancel
+	// Move and Export call back serially for every file. Send the first
+	// and last counts immediately, sampling the rest at most ten times/s.
 	last := -1
+	var next time.Time
 	return ctx, func(done, total int) {
-		if done == last {
+		now := time.Now()
+		if done == last || (done < total && now.Before(next)) || ctx.Err() != nil {
 			return
 		}
-		last = done
-		a.post(func() { a.histSet.done, a.histSet.total = done, total })
+		last, next = done, now.Add(100*time.Millisecond)
+		a.dispatch(func() {
+			if ctx.Err() != nil { // Cancel or endWork ran while queued.
+				return
+			}
+			hs.done, hs.total = done, total
+			if hs.open { // Done can close the dialog while the job runs.
+				a.bump()
+			}
+		})
 	}
 }
 
@@ -198,12 +229,15 @@ func (a *app) endWork() {
 		hs.cancel()
 	}
 	hs.busy, hs.cancel = "", nil
-	hs.usageFor = ""
+	hs.usage = nil
 	a.stReport = nil // Settings → Storage measures again
 }
 
 // moveRecordings moves the recordings to dir ("" = the default folder).
 func (a *app) moveRecordings(dir string) {
+	if a.histSet.busy != "" { // A folder picker can return after another job started.
+		return
+	}
 	h := a.lib.store.History()
 	def := h.DefaultAudioDir()
 	if dir == "" {
@@ -233,6 +267,7 @@ func (a *app) moveRecordings(dir string) {
 		a.toast(i18n.T("Cannot move the recordings there: %v", err))
 		return
 	}
+	a.histSet.dirSeq++ // the move owns the folder until it commits
 	ctx, progress := a.startWork("move")
 	a.async(func() {
 		res, err := recordings.Move(ctx, h, dir, commit, progress)
@@ -257,6 +292,9 @@ func (a *app) moveRecordings(dir string) {
 // exportRecordings exports into dir the recordings of every entry, or of
 // those the History page shows (its tab and search).
 func (a *app) exportRecordings(dir string, shown bool) {
+	if a.histSet.busy != "" {
+		return
+	}
 	h := a.lib.store.History()
 	q := store.HistoryQuery{WithAudio: true}
 	if shown {
@@ -297,7 +335,7 @@ func (a *app) deleteRecordings() {
 	a.async(func() {
 		n, err := h.DeleteAudio(context.Background())
 		a.post(func() {
-			a.histSet.usageFor = ""
+			a.histSet.usage = nil
 			a.stReport = nil
 			if err != nil {
 				a.toast(i18n.T("Could not delete the recordings: %v", err))

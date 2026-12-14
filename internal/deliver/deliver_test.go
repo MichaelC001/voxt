@@ -216,3 +216,31 @@ func TestDiagNotPasted(t *testing.T) {
 		t.Errorf("diag %q", d)
 	}
 }
+
+// Focus may return a valid target just as its caller cancels. A helper
+// that ignores cancellation must not be asked to paste or activate it.
+type cancellingFocus struct {
+	fakeIO
+	cancel context.CancelFunc
+}
+
+func (f *cancellingFocus) Focus(ctx context.Context) (proto.FocusResult, error) {
+	focus, err := f.fakeIO.Focus(ctx)
+	f.cancel()
+	return focus, err
+}
+
+func TestCancelDuringFocus(t *testing.T) {
+	for _, self := range []int{0, slack.PID} {
+		ctx, cancel := context.WithCancel(t.Context())
+		io := &cancellingFocus{cancel: cancel}
+		io.focus = []proto.FocusResult{{PID: slack.PID, Editable: true}}
+		activated := false
+		res := Insert(ctx, io, Request{Text: "hello", Target: textEdit, Self: self,
+			Activate: func(int) bool { activated = true; return true }})
+		cancel()
+		if activated || len(io.pasted) != 0 || !errors.Is(res.Err, context.Canceled) {
+			t.Errorf("self=%d: activated=%t pasted=%d error=%v", self, activated, len(io.pasted), res.Err)
+		}
+	}
+}

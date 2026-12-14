@@ -37,7 +37,8 @@ fi
 ssh "$HOST" "mkdir -p '$DIR'"
 rsync -a --delete \
   --exclude .git --exclude /build --exclude /.mygo \
-  --exclude /helper/.build --exclude /helper/.swiftpm --exclude /llm/.build --exclude /llm/.swiftpm --exclude /resources/darwin-arm64 \
+  --exclude /helper/.build --exclude /helper/.swiftpm --exclude /llm/.build --exclude /llm/.swiftpm \
+  --exclude /swift-wire/.build --exclude /swift-wire/.swiftpm --exclude /resources/darwin-arm64 \
   "$ROOT/" "$HOST:$DIR/"
 [[ $# -eq 0 ]] && exit 0
 setup="cd '$DIR' && export PATH=/opt/homebrew/bin:\$PATH GOTOOLCHAIN=auto GOPROXY='$GOPROXY_MAC'"

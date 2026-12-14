@@ -48,7 +48,7 @@ func (a *app) modelsRoute(path string) (string, bool) {
 // modelsList is what one tab of the page lists, as the filter and the
 // hidden models leave it (memory only).
 type modelsList struct {
-	rec, more     []models.Model     // the local models: recommended, the others
+	rec, more     []string           // the local models: recommended, the others
 	apples        []string           // Apple's models (apple.SpeechID…), models_apple.go
 	mine, rest    []providers.Preset // the remote services: set up, not
 	local, remote int                // how many of each are not hidden
@@ -67,44 +67,41 @@ func (a *app) modelsKinds() (models.Kind, providers.Kind) {
 func (a *app) listModels() modelsList {
 	kind, pkind := a.modelsKinds()
 	var l modelsList
-	show := func(hidden bool) bool {
-		if hidden {
+	show := func(key string, filter int) bool {
+		if a.prefs.Models.IsHidden(key) {
 			l.hidden++
+			if !a.mdShowHidden {
+				return false
+			}
+		} else if filter == filterLocal {
+			l.local++
+		} else {
+			l.remote++
 		}
-		return !hidden || a.mdShowHidden
+		return a.mdFilter == filterAll || a.mdFilter == filter
 	}
 	for _, m := range models.Catalog() {
 		if m.Kind != kind || m.Borrowed && !a.modelStatus[m.ID].OnDisk { // another app's: only when it is on this Mac
 			continue
 		}
-		hidden := a.prefs.Models.IsHidden(m.ID)
-		if !hidden {
-			l.local++
-		}
-		if !show(hidden) || a.mdFilter == filterRemote {
+		if !show(m.ID, filterLocal) {
 			continue
 		}
 		if m.Recommended {
-			l.rec = append(l.rec, m)
+			l.rec = append(l.rec, m.ID)
 		} else {
-			l.more = append(l.more, m)
+			l.more = append(l.more, m.ID)
 		}
 	}
 	for _, id := range a.appleIDs() { // models_apple.go
-		hidden := a.prefs.Models.IsHidden(id)
-		if !hidden {
-			l.local++
-		}
-		if show(hidden) && a.mdFilter != filterRemote {
+		if show(id, filterLocal) {
 			l.apples = append(l.apples, id)
 		}
 	}
-	for _, pr := range providers.Presets(pkind) {
-		hidden := a.prefs.Models.IsHidden(settings.HiddenRemote(string(pkind), pr.ID))
-		if !hidden {
-			l.remote++
-		}
-		if !show(hidden) || a.mdFilter == filterLocal {
+	presets := providers.Presets(pkind)
+	l.rest = presets[:0] // compact the page's copy in place
+	for _, pr := range presets {
+		if !show(settings.HiddenRemote(string(pkind), pr.ID), filterRemote) {
 			continue
 		}
 		if _, ok := providers.Setup(a.prefs, pkind, pr.ID); ok {
@@ -129,33 +126,39 @@ func (a *app) modelsPage() {
 		ui.Column().Style(s.Padding(0, px(t, sp6), px(t, sp6)), s.Gap(px(t, sp3)), s.MaxWidth(px(t, 880))).Children(func() {
 			l := a.listModels()
 			a.modelsToolbar(l)
-			if len(l.rec)+len(l.apples)+len(l.more)+len(l.mine)+len(l.rest) == 0 {
-				emptyState(icons.EyeClosed, i18n.T("Every model here is hidden"), i18n.T("Show the hidden models to bring one back."), nil)
+			key := itoa(a.mdTab) + "/" + itoa(a.mdFilter)
+			if a.mdShowHidden {
+				key += "/hidden"
 			}
-			if len(l.rec) > 0 {
-				sectionTitleTip(i18n.T("Recommended"), a.modelsTip())
-				for _, m := range l.rec {
-					a.modelCard(m)
+			ui.Column().Style(s.Gap(px(t, sp3)), a.fades.pageTab.show(key)).Children(func() {
+				if len(l.rec)+len(l.apples)+len(l.more)+len(l.mine)+len(l.rest) == 0 {
+					emptyState(icons.EyeClosed, i18n.T("Every model here is hidden"), i18n.T("Show the hidden models to bring one back."), nil)
 				}
-			}
-			if len(l.apples) > 0 {
-				sectionTitleTip(i18n.T("Built into macOS"), i18n.T("Nothing to download; they run on this Mac."))
-				for _, id := range l.apples {
-					a.appleCard(id) // models_apple.go
+				if len(l.rec) > 0 {
+					sectionTitleTip(i18n.T("Recommended"), a.modelsTip())
+					for _, id := range l.rec {
+						a.modelCard(id)
+					}
 				}
-			}
-			if len(l.more) > 0 {
-				sectionTitleTip(i18n.T("More models"), i18n.T("Experimental ones are not yet checked on a Mac."))
-				for _, m := range l.more {
-					a.modelCard(m)
+				if len(l.apples) > 0 {
+					sectionTitleTip(i18n.T("Built into macOS"), i18n.T("Nothing to download; they run on this Mac."))
+					for _, id := range l.apples {
+						a.appleCard(id) // models_apple.go
+					}
 				}
-			}
-			if len(l.mine)+len(l.rest) > 0 {
-				a.providerCards(pkind, l.mine, l.rest) // remote_page.go
-			}
-			if a.mdFilter != filterRemote {
-				a.modelsAdvanced() // models_keep.go
-			}
+				if len(l.more) > 0 {
+					sectionTitleTip(i18n.T("More models"), i18n.T("Experimental ones are not yet checked on a Mac."))
+					for _, id := range l.more {
+						a.modelCard(id)
+					}
+				}
+				if len(l.mine)+len(l.rest) > 0 {
+					a.providerCards(pkind, l.mine, l.rest) // remote_page.go
+				}
+				if a.mdFilter != filterRemote {
+					a.modelsAdvanced() // models_keep.go
+				}
+			})
 		})
 	})
 	a.modelDeleteDialogs()  // models_delete.go

@@ -16,7 +16,7 @@ package main
 //	              the Dictionary page (its terms' uses)
 //	onHistory     the history changed (an entry kept, changed, deleted, a
 //	              try ended): Home, the menu bar's recent results, the
-//	              History page, the automatic clean-up
+//	              History page
 
 import (
 	"strings"
@@ -57,9 +57,7 @@ func (a *app) connectEvents() {
 		}
 	})
 	a.onHistory = append(a.onHistory,
-		a.homeChanged,    // home_page.go: today's numbers, the recent results
-		a.loadTrayRecent, // tray.go: the menu bar's recent results
-		a.historyReload,  // history_page.go: the page, now or when it shows next
-		a.pruneHistory,   // history_settings_ops.go: the automatic clean-up
+		a.loadHome,     // home_page.go: today's numbers and recent results, including the menu bar's
+		a.historyShown, // history_page.go: the page, now or when it shows next
 	)
 }

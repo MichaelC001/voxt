@@ -1,6 +1,7 @@
 package providers
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -49,12 +50,8 @@ func NewASR(p settings.Provider, env Env) (asr.Provider, error) {
 			c, err = openai.New(cfg)
 		}
 	case StepFunASR, GLMASR:
-		if cfg.Endpoint == "" {
-			cfg.Endpoint = pr.Endpoint
-		}
-		if cfg.Model == "" {
-			cfg.Model = pr.Model
-		}
+		cfg.Endpoint = cmp.Or(cfg.Endpoint, pr.Endpoint)
+		cfg.Model = cmp.Or(cfg.Model, pr.Model)
 		c, err = openai.New(cfg)
 	case doubao.ID:
 		c, err = doubao.New(cfg)
@@ -91,27 +88,23 @@ func CheckEndpoint(kind Kind, p settings.Provider) error {
 	if p.Endpoint == "" {
 		return nil
 	}
+	endpoint, scheme := p.Endpoint, "https"
 	switch {
+	case pr.ID == gemini.ID && gemini.UseLive(p.Model, endpoint):
+		endpoint, scheme = gemini.Endpoint(endpoint), "wss"
 	case pr.ID == gemini.ID:
-		if gemini.UseLive(p.Model, p.Endpoint) {
-			_, err := asr.CheckEndpoint(pr.ID, gemini.Endpoint(p.Endpoint), "wss")
-			return err
-		}
-		_, err := asr.CheckEndpoint(pr.ID, gemini.FileEndpoint(p.Endpoint, p.Model), "https")
-		return err
-	case pr.ID == openai.ID && openai.IsRealtimeEndpoint(p.Endpoint):
-		_, err := asr.CheckEndpoint(pr.ID, openai.RealtimeEndpoint(p.Endpoint), "wss")
-		return err
+		endpoint = gemini.FileEndpoint(endpoint, p.Model)
+	case pr.ID == openai.ID && openai.IsRealtimeEndpoint(endpoint):
+		endpoint, scheme = openai.RealtimeEndpoint(endpoint), "wss"
 	case pr.Mode == ModeStream:
-		_, err := asr.CheckEndpoint(pr.ID, p.Endpoint, "wss")
-		return err
+		scheme = "wss"
 	case pr.ID == mimo.ID:
-		_, err := asr.CheckEndpoint(pr.ID, mimo.Endpoint(p.Endpoint), "https")
-		return err
+		endpoint = mimo.Endpoint(endpoint)
 	default:
-		_, err := asr.CheckEndpoint(pr.ID, openai.Endpoint(p.Endpoint), "https")
-		return err
+		endpoint = openai.Endpoint(endpoint)
 	}
+	_, err := asr.CheckEndpoint(pr.ID, endpoint, scheme)
+	return err
 }
 
 // ErrExtraBody: a setup's extra body is not a JSON object.
@@ -134,12 +127,8 @@ func ExtraBody(raw string) (map[string]any, error) {
 // body merged over the preset's; a bad one is left out: CheckSetup
 // refuses it before it is saved).
 func LLMConfig(p settings.Provider) llm.ProviderConfig {
-	preset := p.Preset
-	if preset == "" {
-		preset = p.ID
-	}
 	extra, _ := ExtraBody(p.ExtraBody)
-	return llm.ProviderConfig{ID: p.ID, Preset: preset, Name: p.Name, BaseURL: p.Endpoint, Model: p.Model, ExtraBody: extra,
+	return llm.ProviderConfig{ID: p.ID, Preset: p.PresetID(), Name: p.Name, BaseURL: p.Endpoint, Model: p.Model, ExtraBody: extra,
 		API: p.API, WebSearch: p.WebSearch}
 }
 
@@ -156,12 +145,7 @@ func NewLLM(p settings.Provider, env Env) (llm.Backend, error) {
 	if client == nil {
 		client = asr.NewHTTPClient(env.Proxy, 0)
 	}
-	cfg := LLMConfig(p)
-	pr, err := cfg.Resolve()
-	if err != nil {
-		return nil, err
-	}
-	return llm.NewBackend(cfg, client, llm.StaticSecrets{pr.SecretName(): env.Key})
+	return llm.NewBackendWithKey(LLMConfig(p), client, env.Key)
 }
 
 // TestResult is the outcome of a connection test.
@@ -216,10 +200,11 @@ func TestLog(kind Kind, p settings.Provider, res TestResult, key string) (level,
 	if kind == LLM {
 		what = "language model"
 	}
-	head := fmt.Sprintf("connection test of %s %s (%s, model %s)", what, p.ID, p.Preset, Model(kind, p))
-	if p.Preset == "" || p.Preset == p.ID {
-		head = fmt.Sprintf("connection test of %s %s (model %s)", what, p.ID, Model(kind, p))
+	preset := ""
+	if p.PresetID() != p.ID {
+		preset = p.Preset + ", "
 	}
+	head := fmt.Sprintf("connection test of %s %s (%smodel %s)", what, p.ID, preset, Model(kind, p))
 	took := res.Latency.Round(time.Millisecond)
 	if res.Err == nil {
 		return "info", fmt.Sprintf("%s: ok in %v", head, took)

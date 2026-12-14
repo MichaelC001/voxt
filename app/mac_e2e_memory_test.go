@@ -82,7 +82,7 @@ func TestMacModelMemory(t *testing.T) {
 	}
 
 	// What the page shows.
-	a.readModelMemory()
+	a.navigate(modelsPath)
 	s.pump("the measure", func() bool { return len(a.modelMem) >= 3 })
 	for id, b := range a.modelMem {
 		t.Logf("MEASURE page %s: %s", id, modelMemText(b))

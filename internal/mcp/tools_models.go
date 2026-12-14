@@ -16,130 +16,77 @@ const maxAudioBytes = 50 << 20 // 50 MiB
 var allowedAudioExts = []string{".wav", ".m4a", ".mp3", ".flac", ".ogg"}
 
 func modelTools() []tool {
-	tTranscribe := def("transcribe_audio", "Transcribe a local audio file (.wav/.m4a/.mp3/.flac/.ogg, <=50 MB) using VoxtMini's speech pipeline.", ScopeModels,
-		func(c *call, in struct {
-			AudioPath string `json:"audio_path" jsonschema:"Absolute path to local audio file"`
-			ModelID   string `json:"model_id,omitempty" jsonschema:"Optional model id (default: automatic local)"`
-			Cleanup   bool   `json:"cleanup,omitempty" jsonschema:"Run LLM cleanup after recognition"`
-			Language  string `json:"language,omitempty" jsonschema:"Optional language hint: en, zh, or ja"`
-		}) (any, error) {
-			resolved, err := c.srv.validateAudioPath(in.AudioPath)
-			if err != nil {
-				return nil, err
-			}
-			if err := c.checkModelAllowed(in.ModelID, "speech"); err != nil {
-				return nil, err
-			}
-			if err := c.srv.gate.confirm(c, AskModel, "Transcribe local audio file", 1, false); err != nil {
-				return nil, err
-			}
-			res, err := c.srv.opt.Host.TranscribeAudio(c.ctx, TranscribeRequest{
-				AudioPath:   resolved,
-				ModelID:     strings.TrimSpace(in.ModelID),
-				Cleanup:     in.Cleanup,
-				Language:    strings.TrimSpace(in.Language),
-				AllowRemote: c.policy.AllowRemoteModels,
-			})
-			if err != nil {
-				return nil, err
-			}
-			c.count = 1
-			return res, nil
-		})
-	tTranscribe.readOnly = true
+	return []tool{
+		def("transcribe_audio", "Transcribe a local audio file (.wav/.m4a/.mp3/.flac/.ogg, <=50 MB) using VoxtMini's speech pipeline.", ScopeModels,
+			func(c *call, in TranscribeRequest) (any, error) {
+				resolved, err := c.srv.validateAudioPath(in.AudioPath)
+				if err != nil {
+					return nil, err
+				}
+				in.AudioPath = resolved
+				in.Language = strings.TrimSpace(in.Language)
+				if err := c.confirmModel(in.ModelID, "speech", "Transcribe local audio file"); err != nil {
+					return nil, err
+				}
+				in.ModelID = strings.TrimSpace(in.ModelID)
+				in.AllowRemote = c.policy.AllowRemoteModels
+				return c.srv.opt.Host.TranscribeAudio(c.ctx, in)
+			}),
 
-	tTranslate := def("translate_text", "Translate text using VoxtMini's translation pipeline (en, zh/zh-Hans, ja).", ScopeModels,
-		func(c *call, in struct {
-			Text           string `json:"text" jsonschema:"Source text to translate"`
-			TargetLanguage string `json:"target_language" jsonschema:"Target language: en, zh, zh-Hans, or ja"`
-			ModelID        string `json:"model_id,omitempty" jsonschema:"Optional model id (default: automatic local)"`
-		}) (any, error) {
-			if strings.TrimSpace(in.Text) == "" {
-				return nil, fail("bad_arguments", "text is required")
-			}
-			lang, ok := normalizeTargetLang(in.TargetLanguage)
-			if !ok {
-				return nil, fail("bad_arguments", "target_language must be en, zh, zh-Hans, or ja")
-			}
-			if err := c.checkModelAllowed(in.ModelID, "language"); err != nil {
-				return nil, err
-			}
-			if err := c.srv.gate.confirm(c, AskModel, "Translate text with VoxtMini model", 1, false); err != nil {
-				return nil, err
-			}
-			res, err := c.srv.opt.Host.TranslateText(c.ctx, TranslateRequest{
-				Text:           in.Text,
-				TargetLanguage: lang,
-				ModelID:        strings.TrimSpace(in.ModelID),
-				AllowRemote:    c.policy.AllowRemoteModels,
-			})
-			if err != nil {
-				return nil, err
-			}
-			c.count = 1
-			return res, nil
-		})
-	tTranslate.readOnly = true
+		def("translate_text", "Translate text using VoxtMini's translation pipeline (en, zh/zh-Hans, ja).", ScopeModels,
+			func(c *call, in TranslateRequest) (any, error) {
+				if strings.TrimSpace(in.Text) == "" {
+					return nil, fail("bad_arguments", "text is required")
+				}
+				var ok bool
+				in.TargetLanguage, ok = normalizeTargetLang(in.TargetLanguage)
+				if !ok {
+					return nil, fail("bad_arguments", "target_language must be en, zh, zh-Hans, or ja")
+				}
 
-	tRewrite := def("rewrite_text", "Rewrite or generate text following an instruction using VoxtMini's rewrite pipeline.", ScopeModels,
-		func(c *call, in struct {
-			Instruction string `json:"instruction" jsonschema:"Editing or generation instruction"`
-			Text        string `json:"text,omitempty" jsonschema:"Optional source text to rewrite"`
-			ModelID     string `json:"model_id,omitempty" jsonschema:"Optional model id (default: automatic local)"`
-		}) (any, error) {
-			if strings.TrimSpace(in.Instruction) == "" {
-				return nil, fail("bad_arguments", "instruction is required")
-			}
-			if err := c.checkModelAllowed(in.ModelID, "language"); err != nil {
-				return nil, err
-			}
-			if err := c.srv.gate.confirm(c, AskModel, "Rewrite text with VoxtMini model", 1, false); err != nil {
-				return nil, err
-			}
-			res, err := c.srv.opt.Host.RewriteText(c.ctx, RewriteRequest{
-				Instruction: in.Instruction,
-				Text:        in.Text,
-				ModelID:     strings.TrimSpace(in.ModelID),
-				AllowRemote: c.policy.AllowRemoteModels,
-			})
-			if err != nil {
-				return nil, err
-			}
-			c.count = 1
-			return res, nil
-		})
-	tRewrite.readOnly = true
+				if err := c.confirmModel(in.ModelID, "language", "Translate text with VoxtMini model"); err != nil {
+					return nil, err
+				}
+				in.ModelID = strings.TrimSpace(in.ModelID)
+				in.AllowRemote = c.policy.AllowRemoteModels
+				return c.srv.opt.Host.TranslateText(c.ctx, in)
+			}),
 
-	tChat := def("chat_model", "Run a single-turn completion on a VoxtMini language model.", ScopeModels,
-		func(c *call, in struct {
-			Prompt  string `json:"prompt" jsonschema:"User prompt"`
-			System  string `json:"system,omitempty" jsonschema:"Optional system prompt"`
-			ModelID string `json:"model_id,omitempty" jsonschema:"Optional model id (default: automatic local)"`
-		}) (any, error) {
-			if strings.TrimSpace(in.Prompt) == "" {
-				return nil, fail("bad_arguments", "prompt is required")
-			}
-			if err := c.checkModelAllowed(in.ModelID, "language"); err != nil {
-				return nil, err
-			}
-			if err := c.srv.gate.confirm(c, AskModel, "Call VoxtMini language model", 1, false); err != nil {
-				return nil, err
-			}
-			res, err := c.srv.opt.Host.ChatModel(c.ctx, ChatRequest{
-				Prompt:      in.Prompt,
-				System:      in.System,
-				ModelID:     strings.TrimSpace(in.ModelID),
-				AllowRemote: c.policy.AllowRemoteModels,
-			})
-			if err != nil {
-				return nil, err
-			}
-			c.count = 1
-			return res, nil
-		})
-	tChat.readOnly = true
+		def("rewrite_text", "Rewrite or generate text following an instruction using VoxtMini's rewrite pipeline.", ScopeModels,
+			func(c *call, in RewriteRequest) (any, error) {
+				if strings.TrimSpace(in.Instruction) == "" {
+					return nil, fail("bad_arguments", "instruction is required")
+				}
 
-	return []tool{tTranscribe, tTranslate, tRewrite, tChat}
+				if err := c.confirmModel(in.ModelID, "language", "Rewrite text with VoxtMini model"); err != nil {
+					return nil, err
+				}
+				in.ModelID = strings.TrimSpace(in.ModelID)
+				in.AllowRemote = c.policy.AllowRemoteModels
+				return c.srv.opt.Host.RewriteText(c.ctx, in)
+			}),
+
+		def("chat_model", "Run a single-turn completion on a VoxtMini language model.", ScopeModels,
+			func(c *call, in ChatRequest) (any, error) {
+				if strings.TrimSpace(in.Prompt) == "" {
+					return nil, fail("bad_arguments", "prompt is required")
+				}
+
+				if err := c.confirmModel(in.ModelID, "language", "Call VoxtMini language model"); err != nil {
+					return nil, err
+				}
+				in.ModelID = strings.TrimSpace(in.ModelID)
+				in.AllowRemote = c.policy.AllowRemoteModels
+				return c.srv.opt.Host.ChatModel(c.ctx, in)
+			}),
+	}
+}
+
+func (c *call) confirmModel(id, kind, summary string) error {
+	if err := c.checkModelAllowed(id, kind); err != nil {
+		return err
+	}
+	return c.srv.gate.confirm(c, AskModel, summary, 1, false)
 }
 
 // checkModelAllowed enforces Policy.AllowRemoteModels if modelID refers to

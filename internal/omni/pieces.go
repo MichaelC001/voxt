@@ -16,11 +16,13 @@ import (
 // language) and context bias; at Finish only the rest is left. Its
 // fields are guarded by the live session's mu.
 type pieces struct {
-	wake   chan struct{} // new audio (cap 1)
-	exited chan struct{} // closed when the loop has stopped
+	wake    chan struct{} // new audio (cap 1)
+	exited  chan struct{} // closed when the loop has stopped
+	cutting bool          // finding a cut or a piece already attempted (even if it failed)
 	// done is the bytes of audio recognised, texts their text in order,
 	// language the language they carry ("" until known when no hint).
 	done     int
+	start    int // first unrecognised byte in live.audio
 	texts    []string
 	language string
 	busy     time.Duration // the time the pieces' requests took
@@ -28,6 +30,27 @@ type pieces struct {
 
 // samplesOf is d of audio in samples.
 func samplesOf(d time.Duration) int { return int(d.Seconds() * sampleRate) }
+
+func pcmDuration(n int) time.Duration { return time.Duration(n/2) * time.Second / sampleRate }
+
+// completePiece advances only on success (s.mu held). Reclaim a prefix
+// once it covers at least half the buffer, so a backlog isn't copied on
+// every cut. Never overwrite audio still borrowed by the socket writer.
+func (s *live) completePiece(n int) {
+	pc := s.pc
+	pc.done += n
+	pc.start += n
+	tail := s.audio[pc.start:]
+	if pc.start < len(tail) {
+		return
+	}
+	// Do not keep an unusually large backlog buffer (over two minutes).
+	if s.queued > 0 || cap(s.audio) > 120*asr.BytesPerSecond {
+		s.audio = make([]byte, 0, 2*len(tail))
+	}
+	s.audio = append(s.audio[:0], tail...)
+	pc.start = 0
+}
 
 // recognisePieces is the loop of s's pieces: on new audio, a piece
 // when one is due, until Finish (or a piece failed: the rest waits for
@@ -44,22 +67,27 @@ func (s *live) recognisePieces(language string, b bias) {
 			return
 		}
 		s.mu.Lock()
-		finished, audio, start := s.finished, s.audio, pc.done
-		s.mu.Unlock()
-		total := len(audio) / 2
-		from := start / 2
-		if finished {
+		if s.finished {
+			s.mu.Unlock()
 			return
 		}
-		if total < samplesOf(t.PiecesAfter) || total-from < samplesOf(t.PieceSeconds) || total-looked < sampleRate {
+		audio, start := s.audio[pc.start:], pc.done
+		total := (start + len(audio)) / 2
+		if total < samplesOf(t.PiecesAfter) || len(audio)/2 < samplesOf(t.PieceSeconds) || total-looked < sampleRate {
+			s.mu.Unlock()
 			continue
 		}
+		pc.cutting = true
+		s.mu.Unlock()
 		looked = total
-		cut, ok := s.findCut(audio[start:])
+		cut, ok := s.findCut(audio)
 		if !ok {
+			s.mu.Lock()
+			pc.cutting = pc.done > 0
+			s.mu.Unlock()
 			continue
 		}
-		piece := audio[start : start+cut*2]
+		piece := audio[:cut*2]
 		begin := time.Now()
 		req := finalRequest{pcm: padPiece(piece, t), language: language, context: b.context,
 			maxTokens: t.tokenBudget(asr.Duration(piece, sampleRate)), layout: t.AudioLayout}
@@ -78,7 +106,7 @@ func (s *live) recognisePieces(language string, b bias) {
 			language = r.language
 		}
 		s.mu.Lock()
-		pc.done += len(piece)
+		s.completePiece(len(piece))
 		pc.texts = append(pc.texts, r.text)
 		pc.language = language
 		pc.busy += took
@@ -90,7 +118,7 @@ func (s *live) recognisePieces(language string, b bias) {
 		default:
 		}
 		s.a.rt.logf("info", "%s: piece %d of the recording, %v of audio from %v, in %v", s.a.spec.ID, n,
-			asr.Duration(piece, sampleRate).Round(10*time.Millisecond), asr.Duration(audio[:start], sampleRate).Round(10*time.Millisecond), took.Round(time.Millisecond))
+			asr.Duration(piece, sampleRate).Round(10*time.Millisecond), pcmDuration(start).Round(10*time.Millisecond), took.Round(time.Millisecond))
 	}
 }
 

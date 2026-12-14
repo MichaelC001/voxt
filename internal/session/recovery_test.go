@@ -1,6 +1,7 @@
 package session
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
@@ -176,6 +177,22 @@ func TestRetry(t *testing.T) {
 			t.Fatalf("entry %+v, %v", out, err)
 		}
 	})
+	t.Run("history commit fails", func(t *testing.T) {
+		h, e := retryHarness(t, &fakeFile{text: "recovered"}, nil, false)
+		path := h.hist.AudioPath(e.Audio)
+		before, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.m.cfg.History = unavailableHistory{h.hist}
+		out, err := h.m.Retry(t.Context(), RetryRequest{Entry: e})
+		if err == nil || out.Audio != e.Audio || !out.AudioUntil.Equal(e.AudioUntil) {
+			t.Fatalf("lost the retry reference: %+v, %v", out, err)
+		}
+		if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, before) {
+			t.Fatalf("recording changed before history commit: %v", err)
+		}
+	})
 	t.Run("fails again", func(t *testing.T) {
 		h, e := retryHarness(t, &fakeFile{err: &asr.Error{Kind: asr.KindServer, Detail: "the local speech model stopped answering"}}, nil, false)
 		out, err := h.m.Retry(context.Background(), RetryRequest{Entry: e})
@@ -190,6 +207,27 @@ func TestRetry(t *testing.T) {
 		h, e := retryHarness(t, &fakeFile{text: "x"}, &fakeLLM{err: errors.New("boom")}, false)
 		out, err := h.m.Retry(context.Background(), RetryRequest{Entry: e})
 		if err != nil || out.Status != store.StatusDone || out.Result != "x" || out.Error == "" || out.Audio != "" {
+			t.Fatalf("entry %+v, %v", out, err)
+		}
+	})
+	t.Run("translate asks once even if untranslated", func(t *testing.T) {
+		model := &fakeLLM{text: "hello VoxtMini"}
+		h, e := retryHarness(t, &fakeFile{text: "hello aura link"}, model, false)
+		e.Kind, e.TargetLang = store.KindTranslate, "ja"
+		out, err := h.m.Retry(t.Context(), RetryRequest{Entry: e})
+		if err != nil || out.Result != model.text || out.RawText != "hello aura link" || len(out.Corrections) != 1 {
+			t.Fatalf("entry %+v, %v", out, err)
+		}
+		if reqs := model.requests(); len(reqs) != 1 || reqs[0].Translate == nil || reqs[0].Translate.Target != "ja" {
+			t.Fatalf("translation requests %+v", reqs)
+		}
+	})
+	t.Run("an empty rewrite fails and keeps the instruction", func(t *testing.T) {
+		h, e := retryHarness(t, &fakeFile{text: "shorten"}, &fakeLLM{text: " "}, false)
+		e.Kind, e.SourceText = store.KindRewrite, "A long sentence."
+		out, err := h.m.Retry(t.Context(), RetryRequest{Entry: e})
+		if err == nil || out.Status != store.StatusFailed || out.Error != "the language model answered nothing" ||
+			out.PromptText != "shorten" || out.RawText != "" || out.SourceText != e.SourceText || out.Audio != e.Audio {
 			t.Fatalf("entry %+v, %v", out, err)
 		}
 	})
@@ -220,4 +258,27 @@ func TestRetry(t *testing.T) {
 // containsText reports whether a request's last message holds text.
 func containsText(req llm.Request, text string) bool {
 	return len(req.Messages) > 0 && strings.Contains(req.Messages[len(req.Messages)-1].Content, text)
+}
+
+type unavailableHistory struct{ store.History }
+
+func (unavailableHistory) Put(context.Context, store.Entry) error {
+	return errors.New("history unavailable")
+}
+
+func TestRecordingWhenHistoryWriteFails(t *testing.T) {
+	for _, keep := range []bool{false, true} {
+		h := newHarness(t, &fakeFile{err: &asr.Error{Kind: asr.KindServer}}, nil, func(c *Config, s *settings.Settings) {
+			c.History = unavailableHistory{c.History}
+			s.Privacy.KeepAudio = keep
+		})
+		id := h.start()
+		h.speak(id, 5)
+		if end := h.rec.wait(t); end.State != Failed || !end.Recording {
+			t.Fatalf("expected a failed transcription with audio: %+v", end)
+		}
+		if exists := writeFileForTest(t, h.hist.dir, id+".wav"); exists != keep {
+			t.Fatalf("KeepAudio=%v: file exists=%v", keep, exists)
+		}
+	}
 }

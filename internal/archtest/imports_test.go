@@ -23,7 +23,7 @@ const (
 
 // leaves import no internal package: the bottom layer.
 var leaves = []string{"core", "settings", "i18n", "lang", "permission", "macx", "vad",
-	"appbundle", "helper/proto", "llmrt/wire", "trayicon", "store", "icons", "models"}
+	"appbundle", "envelope", "trayicon", "store", "icons", "models"}
 
 // uiPackages may import MyGo's UI. The rest of internal/ is front-end
 // free: the domain, and the pure logic taken out of the app, testable
@@ -206,6 +206,10 @@ func TestImports(t *testing.T) {
 					broken[e] = true
 					failf("%s imports %s (%s), which it may not: %s.", from, to, f.path, r.why)
 				}
+			}
+			if (from == "helper/proto" || from == "llmrt/wire") && to != "envelope" {
+				broken[e] = true
+				failf("%s imports %s (%s): wire packages may only import internal/envelope.", from, to, f.path)
 			}
 			if slices.Contains(leaves, from) {
 				broken[e] = true

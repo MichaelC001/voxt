@@ -1,21 +1,15 @@
 package helper
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/hehehai/VoxtMini/internal/core"
 	"github.com/hehehai/VoxtMini/internal/helper/proto"
-	"github.com/hehehai/VoxtMini/internal/logs"
 	"github.com/hehehai/VoxtMini/internal/procio"
 )
 
@@ -68,12 +62,11 @@ func (s *supervisor) spawn(auto bool) {
 	}
 	if s.stopped {
 		s.mu.Unlock()
-		p.intentional.Store(true)
-		p.kill()
+		p.Kill()
 		return
 	}
 	s.proc = p
-	s.status.State, s.status.PID, s.status.Since = Starting, p.cmd.Process.Pid, time.Now()
+	s.status.State, s.status.PID, s.status.Since = Starting, p.PID(), time.Now()
 	s.status.Err, s.status.Reason, s.status.StderrTail, s.status.Hello = "", "", "", nil
 	st := s.statusLocked()
 	s.mu.Unlock()
@@ -92,50 +85,14 @@ func (s *supervisor) failLocked(reason FailReason, msg, tail string) {
 }
 
 func (s *supervisor) startProcess() (*proc, error) {
-	cmd := exec.Command(s.cfg.Bin)
-	cmd.Dir = filepath.Dir(s.cfg.Bin)
-	cmd.Env = append(os.Environ(), s.cfg.Env...)
-	stdin, err := cmd.StdinPipe()
+	p := &proc{s: s, exited: make(chan struct{}), pending: map[string]*call{}}
+	err := p.Start(procio.Config{
+		Bin: s.cfg.Bin, Env: s.cfg.Env, LogDir: s.cfg.LogDir,
+		Source: LogSource, Log: s.emit, MaxLine: proto.MaxLine,
+	}, p.handleLine, func(err error) { s.exited(p, err) })
 	if err != nil {
 		return nil, err
 	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return nil, err
-	}
-	stderr, err := cmd.StderrPipe()
-	if err != nil {
-		return nil, err
-	}
-	if err := cmd.Start(); err != nil {
-		return nil, fmt.Errorf("starting %s: %w", s.cfg.Bin, err)
-	}
-	p := &proc{s: s, cmd: cmd, stdin: stdin, tail: procio.NewTail(40), exited: make(chan struct{}), pending: map[string]*call{}}
-	var logFile *logs.CappedFile
-	if s.cfg.LogDir != "" {
-		logFile = logs.OpenCapped(filepath.Join(s.cfg.LogDir, "helper.log"), 0)
-	}
-	stderrDone := make(chan struct{})
-	go func() {
-		defer close(stderrDone)
-		sc := bufio.NewScanner(stderr)
-		sc.Buffer(make([]byte, 64*1024), 1024*1024)
-		for sc.Scan() {
-			line := sc.Text()
-			p.tail.Add(line)
-			logFile.Println(logs.Redact(line)) // nil: no log file; redacted as the log ring does
-			if strings.TrimSpace(line) != "" {
-				s.emit(core.LogEntry{Time: time.Now(), Level: procio.StderrLevel(line), Source: LogSource, Message: line})
-			}
-		}
-	}()
-	go func() {
-		p.read(stdout)
-		<-stderrDone
-		err := cmd.Wait()
-		logFile.Close()
-		s.exited(p, err)
-	}()
 	return p, nil
 }
 
@@ -176,7 +133,6 @@ func (s *supervisor) handshake(p *proc) {
 		s.protocolMismatch(p, fmt.Sprintf("it speaks protocol %d; want %d", hello.Protocol, proto.Version))
 		return
 	}
-	p.helloDone.Store(true)
 	s.mu.Lock()
 	if s.proc != p {
 		s.mu.Unlock()
@@ -215,9 +171,8 @@ func (s *supervisor) protocolMismatch(p *proc, detail string) {
 // exit marks the helper failed and plans a restart.
 func (s *supervisor) exited(p *proc, waitErr error) {
 	p.mu.Lock()
-	p.closed = true
 	calls := p.pending
-	p.pending = map[string]*call{}
+	p.pending = nil
 	reason, msg, noRestart := p.failReason, p.failErr, p.noRestart
 	p.mu.Unlock()
 	close(p.exited)
@@ -227,22 +182,18 @@ func (s *supervisor) exited(p *proc, waitErr error) {
 	}
 
 	s.mu.Lock()
-	if s.proc != p {
+	if s.proc != p { // Stop and Restart detach the process before stopping it.
 		s.mu.Unlock()
 		return
 	}
 	s.proc = nil
-	if p.intentional.Load() {
-		s.mu.Unlock()
-		return
-	}
 	if reason == "" {
 		reason, msg = FailCrashed, "the helper exited"
 		if waitErr != nil {
 			msg += ": " + waitErr.Error()
 		}
 	}
-	s.failLocked(reason, msg, p.tail.String())
+	s.failLocked(reason, msg, p.Tail.String())
 	s.cfg.Logf("helper: %s", msg)
 	if !noRestart && !s.stopped {
 		now := time.Now()

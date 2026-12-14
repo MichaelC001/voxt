@@ -66,6 +66,11 @@ func Locale() string { return current.Load().tag }
 // SetLocale activates the catalog for tag (Match(tag) when tag is not
 // supported exactly) and returns the tag in use.
 func SetLocale(tag string) string {
+	// Startup applies the system locale before reading preferences. Do not
+	// decode the same embedded messages again when they agree.
+	if c := current.Load(); c != nil && c.tag == tag {
+		return tag
+	}
 	tag = Match(tag)
 	c := &catalog{tag: tag, messages: map[string]string{}}
 	if data, err := localeFS.ReadFile("locales/" + tag + ".json"); err == nil {

@@ -67,7 +67,7 @@ func TestDictionaryAddEditDelete(t *testing.T) {
 	tt.Type("aura link，奥拉林克, aura link")
 	click(t, tt, "Save")
 	ts := terms(t, a)
-	if len(ts) != 1 || ts[0].Term != "VoxtMini" || strings.Join(ts[0].Aliases, "|") != "aura link|奥拉林克" || !ts[0].Enabled || a.dv.editOpen {
+	if len(ts) != 1 || ts[0].Term != "VoxtMini" || strings.Join(ts[0].Aliases, "|") != "aura link|奥拉林克" || !ts[0].Enabled || a.dv.edit != nil {
 		t.Fatalf("terms %+v", ts)
 	}
 	if !has(tt, "VoxtMini") || !tt.HasText("heard as aura link, 奥拉林克") || !has(tt, "1 term") {
@@ -97,6 +97,81 @@ func TestDictionaryAddEditDelete(t *testing.T) {
 	click(t, tt, "Delete VoxtMini")
 	if len(terms(t, a)) != 0 || !has(tt, "Names and terms you use") {
 		t.Errorf("not deleted: %q", firstTexts(tt))
+	}
+}
+
+// The store can finish both a save and a duplicate before the UI sees
+// either result. Neither belongs to the next Add dialog.
+func TestDictionaryLateSaves(t *testing.T) {
+	for _, tc := range []struct {
+		kind, field, duplicate string
+	}{
+		{"term", "Term as written", "This term is in the dictionary already."},
+		{"category", "Category name", "A category with this name exists already."},
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
+			a, tt := dictTester(t)
+			add := func(name string) {
+				if tc.kind == "term" {
+					click(t, tt, "Add term")
+				} else {
+					chooseMenu(t, tt, "More actions", "New category")
+				}
+				click(t, tt, tc.field)
+				tt.Type(name)
+			}
+			var pending []func()
+			for i := range 2 {
+				add("First")
+				a.postQueue = func(fn func()) { pending = append(pending, fn) }
+				tt.Key(0, ui.KeyEnter)
+				tt.Key(0, ui.KeyEnter) // no second submission while saving
+				frames(tt)
+				a.postQueue = nil
+				if i == 0 {
+					tt.Key(0, ui.KeyEscape)
+					frames(tt)
+				} else {
+					click(t, tt, "Cancel")
+				}
+				if a.dv.edit != nil || a.dv.cat != nil {
+					t.Fatal("dismissed draft retained")
+				}
+			}
+			if len(pending) != 2 {
+				t.Fatalf("got %d save callbacks", len(pending))
+			}
+			add("Next")
+			pending[1]()
+			if has(tt, tc.duplicate) {
+				t.Error("old error shown in the new draft")
+			}
+			pending[0]()
+			frames(tt)
+			if len(a.dv.list)+len(a.dv.cats) != 1 {
+				t.Error("old save did not refresh the list")
+			}
+			click(t, tt, "Save")
+			if !has(tt, "Next") || !has(tt, "First") {
+				t.Fatalf("lost draft or saved row: %q", firstTexts(tt))
+			}
+		})
+	}
+}
+
+func TestDictionaryLateRead(t *testing.T) {
+	a, tt := dictTester(t)
+	seedTerms(t, a)
+	var stale func()
+	a.postQueue = func(fn func()) { stale = fn }
+	a.loadDict()
+	a.postQueue = nil
+	click(t, tt, "Search the dictionary")
+	tt.Type("k8s")
+	frames(tt)
+	stale()
+	if !has(tt, "Kubernetes") || has(tt, "MyGo") || a.dv.listFor != "k8s" {
+		t.Fatalf("late read replaced the search: %q", firstTexts(tt))
 	}
 }
 
@@ -199,7 +274,7 @@ func dictShots(t *testing.T, a *app, save func(string)) {
 	save("page-dictionary-terms")
 	a.openTerm(a.dv.list[0])
 	save("dictionary-edit")
-	a.dv.editOpen = false
+	a.dv.edit = nil
 	// Categories, uses and a term for one group.
 	ctx := context.Background()
 	d := a.lib.store.Dictionary()
@@ -225,7 +300,7 @@ func dictShots(t *testing.T, a *app, save func(string)) {
 	tm, _ := d.Get(ctx, "t1")
 	a.openTerm(tm)
 	save("dictionary-edit-scope")
-	a.dv.editOpen = false
+	a.dv.edit = nil
 	a.dv.collapsed = nil
 	a.setRules(rules)
 }

@@ -17,65 +17,74 @@ const (
 // errNoProgress is the cause of an attempt progress ended.
 var errNoProgress = errors.New("llm: no progress")
 
-// progress ends an attempt that makes no progress
-// (Request.FirstTokenTimeout, StallTimeout): a timer, armed at the
-// attempt's start and again at each delta, cancels the attempt's context.
+// progress ends an attempt that makes no progress. One timer watches
+// the first token, then the gap since the most recent delta.
 type progress struct {
 	firstToken, stall time.Duration
 
-	mu         sync.Mutex
-	cancel     context.CancelCauseFunc
-	timer      *time.Timer
-	generation int // the armed timer's; an older one that fires does nothing
-	start      time.Time
-	deltas     int
-	expired    string // the wait that ended the attempt ("" while none did)
-	waited     time.Duration
+	mu          sync.Mutex
+	ctx         context.Context
+	cancel      context.CancelCauseFunc
+	timer       *time.Timer
+	start, last time.Time
+	deltas      int
 }
 
-// begin starts watching an attempt: the returned context ends when it
-// makes no progress.
 func (p *progress) begin(ctx context.Context) context.Context {
-	actx, cancel := context.WithCancelCause(ctx)
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.cancel, p.start, p.deltas, p.expired, p.waited = cancel, time.Now(), 0, "", 0
-	p.arm(WaitFirstToken, p.firstToken)
-	return actx
+	p.ctx, p.cancel = context.WithCancelCause(ctx)
+	p.start, p.deltas = time.Now(), 0
+	p.arm(p.firstToken)
+	return p.ctx
 }
 
-// arm sets the timer to end the attempt after d without a delta (p.mu
-// held; d 0: no bound).
-func (p *progress) arm(wait string, d time.Duration) {
-	if p.timer != nil {
-		p.timer.Stop()
-		p.timer = nil
+// arm starts, switches or disables the watch (p.mu held).
+func (p *progress) arm(d time.Duration) {
+	switch {
+	case d <= 0:
+		if p.timer != nil {
+			p.timer.Stop()
+			p.timer = nil
+		}
+	case p.timer == nil:
+		ctx := p.ctx
+		p.timer = time.AfterFunc(d, func() { p.check(ctx) })
+	default:
+		p.timer.Reset(d)
 	}
-	p.generation++
-	if d <= 0 {
+}
+
+func (p *progress) check(ctx context.Context) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	// Stop and Reset don't wait for a callback already running. Check
+	// the original attempt's context and the latest delta under the lock.
+	if ctx.Err() != nil || p.timer == nil {
 		return
 	}
-	generation := p.generation
-	p.timer = time.AfterFunc(d, func() {
-		p.mu.Lock()
-		defer p.mu.Unlock()
-		if generation != p.generation || p.cancel == nil {
+	if p.deltas > 0 {
+		if left := p.stall - time.Since(p.last); left > 0 {
+			p.timer.Reset(left)
 			return
 		}
-		p.expired, p.waited = wait, d
-		p.cancel(errNoProgress)
-	})
+	}
+	p.cancel(errNoProgress)
 }
 
-// tick counts a delta.
 func (p *progress) tick() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.cancel == nil || p.expired != "" {
+	if p.ctx == nil || p.ctx.Err() != nil {
 		return
 	}
 	p.deltas++
-	p.arm(WaitStall, p.stall)
+	p.last = time.Now()
+	// Only the first delta can bring the deadline forward. For later
+	// ones let check move it back when the timer wakes.
+	if p.deltas == 1 {
+		p.arm(p.stall)
+	}
 }
 
 // end stops watching the attempt and returns the wait that ended it, ""
@@ -83,10 +92,17 @@ func (p *progress) tick() {
 func (p *progress) end() (wait string, waited time.Duration, deltas int, elapsed time.Duration) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.arm("", 0)
+	p.arm(0)
 	p.cancel(nil)
-	p.cancel = nil
-	return p.expired, p.waited, p.deltas, time.Since(p.start)
+	if context.Cause(p.ctx) == errNoProgress {
+		if p.deltas == 0 {
+			wait, waited = WaitFirstToken, p.firstToken
+		} else {
+			wait, waited = WaitStall, p.stall
+		}
+	}
+	p.ctx, p.cancel = nil, nil
+	return wait, waited, p.deltas, time.Since(p.start)
 }
 
 // progressErr is the timeout of an attempt that made no progress: a

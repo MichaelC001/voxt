@@ -2,6 +2,7 @@ package session
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -108,5 +109,58 @@ func TestLongTranslate(t *testing.T) {
 	reqs := model.requests()
 	if end.Result != "我们周四上午发布。" || len(reqs) != 1 || reqs[0].Messages[len(reqs[0].Messages)-1].Content != compose.UserMessage(strings.TrimSpace(en)) {
 		t.Errorf("result %q, %d requests", end.Result, len(reqs))
+	}
+}
+
+// A failed piece keeps the original spelling. Later kana protect the
+// entire draft (including that piece), but successful answers are still
+// cleaned and simplified individually before joining the result.
+func TestCleanupDrafts(t *testing.T) {
+	var drafts []string
+	m := New(Config{OnChange: func(s Snapshot) { drafts = append(drafts, s.Draft) }})
+	r := &run{ctx: t.Context(), m: m, settings: settings.Defaults()}
+	r.settings.General.MainLanguage = "zh"
+	r.startScene()
+	m.cur = r
+	fail := errors.New("unavailable")
+	r.svc.LLM = &fakeLLM{err: fail, failOn: 1, texts: []string{"", "<input> </input>", " 東京です。 ", "A\nB", "東京。"}}
+	got, _, err := r.cleanUp("東京時間。\n\nDrop it! 会议。 Next. 明天。")
+	const prefix = "東京時間。\n\n東京です。"
+	const lines = prefix + "\nA\nB"
+	const result = lines + "\n东京。"
+	want := []string{"东京时间。", "东京时间。\n\n<input> </input>", "东京时间。", prefix, prefix, lines, lines, lines + "\n東京。", result}
+	if !errors.Is(err, fail) || got != result || !slices.Equal(drafts, want) {
+		t.Fatalf("result %q, err %v, drafts %q; want %q", got, err, drafts, want)
+	}
+}
+
+// BenchmarkCleanupDrafts measures a complete clean-up with one streamed
+// delta and one final publication per piece, without model latency.
+func BenchmarkCleanupDrafts(b *testing.B) {
+	const zh = "今天下午三点开会。请带上周报。"
+	for _, tc := range []struct {
+		name, text string
+	}{
+		{"short", zh},
+		{"long", strings.Repeat(zh, 1200)},
+		{"mixed", strings.Repeat(zh+" Please bring the report.\n", 64)},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			m := New(Config{})
+			r := &run{ctx: b.Context(), m: m, settings: settings.Defaults()}
+			r.startScene()
+			m.cur = r
+			var answers []string
+			for _, p := range compose.LanguagePieces(tc.text) {
+				answers = append(answers, p.Text)
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				r.svc.LLM = &fakeLLM{texts: answers}
+				if got, _, err := r.cleanUp(tc.text); err != nil || got == "" || got != m.snap.Draft {
+					b.Fatalf("draft differs from result: %v", err)
+				}
+			}
+		})
 	}
 }

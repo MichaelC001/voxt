@@ -169,15 +169,13 @@ func langIndex(code string) int {
 // the row under the pointer lit), with the shadow's margin around it.
 func (a *app) langMenuView() {
 	c := ui.Current()
-	c.SetTheme(overlayTheme())
 	c.Root().Style(s.Background(s.Transparent))
 	rev := a.ov.lang.revSig()
 	st := a.ov.lang.scrollState()
-	ui.Dynamic(func() {
-		_ = rev.Get()
-		defer c.Root().Style(s.Background(s.Transparent))
-		cur := a.cardNow().lang
-		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(layout.Pad)).Children(func() {
+	ui.Themed(overlayTheme()).Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Transparent), s.Padding(layout.Pad)).Children(func() {
+		ui.Dynamic(func() {
+			_ = rev.Get()
+			cur := a.cardNow().lang
 			ui.Column().Key("ov-lang-face").Style(s.Width(s.Fill), s.Height(s.Fill), s.Radius(ovLangRadius), s.Background(s.RGBA(30, 30, 34, 0.98)), s.BorderWidth(1), s.BorderColor(s.RGBA(255, 255, 255, 0.12)), s.Shadow(s.BoxShadow{X: 0, Y: layout.ShadowY, Blur: layout.ShadowBlur, Spread: 0, Color: s.RGBA(0, 0, 0, layout.ShadowA)})).
 				Label(i18n.T("Translate into")).Children(func() {
 				ui.ScrollView().Key("ov-lang-scroll").Style(s.Width(s.Fill), s.Height(s.Fill)).TrackScroll(st).Children(func() {
