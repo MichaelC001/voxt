@@ -4,6 +4,18 @@ All notable changes to VoxtMini. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+## [0.1.0-beta.17] - 2026-12-15
+
+### Fixed
+
+- Fixed a crash that could occur when background updates continued while the main window was out of sight. Hidden and minimized windows now catch up when reopened, without interrupting dictation, shortcuts or the overlay.
+
+### 中文
+
+#### 修复
+
+- 修复主窗口不可见时，后台持续更新可能导致的闪退。窗口隐藏或最小化后，重新打开即可看到最新状态，不影响听写、快捷键和浮窗。
+
 ## [0.1.0-beta.16] - 2026-12-14
 
 ### Changed

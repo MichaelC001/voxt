@@ -108,6 +108,7 @@ type shellState struct {
 	// shown window; only then do new lines redraw.
 	logsOnScreen atomic.Bool
 	winAway      bool // the main window hid (windowAway, dock.go)
+	resumeFrame  *ui.FrameLoop
 
 	navState          // shell_nav.go
 	menuLocale string // locale the native menu was built in
@@ -259,6 +260,11 @@ func startHidden(atLogin bool, g settings.General) bool {
 func (a *app) view() {
 	c := ui.Current()
 	a.uiCtx = c
+	a.resumeFrame = ui.OnFrame(func(ui.Frame) bool {
+		a.windowBack()
+		return a.winAway
+	})
+	a.syncResumeFrame() // the window may start hidden at login
 	a.fades.mount()
 	a.shortcuts()
 	a.toastsView()  // registered once on the window; renders above dialogs

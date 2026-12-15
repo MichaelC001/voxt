@@ -19,14 +19,14 @@ import (
 
 // bumpLive tells what shows a session's live parts.
 func (a *app) bumpLive() {
-	if a != nil && a.liveRev != nil {
+	if a != nil && !a.winAway && a.liveRev != nil {
 		a.liveRev.Set(a.liveRev.Peek() + 1)
 	}
 }
 
 // bumpMinute tells what shows relative times.
 func (a *app) bumpMinute() {
-	if a != nil && a.minuteRev != nil {
+	if a != nil && !a.winAway && a.minuteRev != nil {
 		a.minuteRev.Set(a.minuteRev.Peek() + 1)
 	}
 }

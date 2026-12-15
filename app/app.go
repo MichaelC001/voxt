@@ -137,7 +137,9 @@ func (a *app) bump() {
 		return
 	}
 	a.syncSignals()
-	if a.inView {
+	// A hidden window still runs reactive updates, even without frames
+	// to reclaim their styles. windowBack rebuilds from the latest state.
+	if a.inView || a.winAway {
 		return
 	}
 	if a.rev != nil {

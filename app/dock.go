@@ -91,21 +91,39 @@ func (a *app) setDockPolicy(p mygo.ActivationPolicy) {
 	})
 }
 
-// windowAway runs when the main window hides:
+// A restored window can draw before the queued Show or Restore runs.
+// MyGo holds frames out of sight; catch up before the first one's layout.
+// Tests without a window or its fake resume only by calling windowBack.
+func (a *app) syncResumeFrame() {
+	if a.resumeFrame == nil {
+		return // not mounted yet
+	}
+	if a.winAway && (a.win != nil || a.winShown != nil) {
+		a.resumeFrame.Start()
+	} else {
+		a.resumeFrame.Stop()
+	}
+}
+
+// windowAway runs when the main window hides or is minimized:
 // what only a shown page needs stops or goes.
 func (a *app) windowAway() {
 	a.winAway = true
+	a.syncResumeFrame()
 	a.memWatch.Store(nil)
 	a.logsOnScreen.Store(false) // shell.go: new lines redraw nothing
 	a.dropIcons()               // appicons.go
-	a.bump()
 }
 
-// windowBack runs when the main window shows again: the Local models
-// page measures again; the post itself
-// redraws, with the lines that came meanwhile.
+// Show and Restore can overlap, or the window can hide again before
+// this update runs. Refresh once, including the live and relative-time
+// bindings rebuilt with the page.
 func (a *app) windowBack() {
+	if !a.winAway || !a.onScreen() {
+		return
+	}
 	a.winAway = false
+	a.syncResumeFrame()
 	if a.currentPage() == modelsPath[1:] {
 		a.modelsShown() // models_memory.go
 	}
@@ -117,5 +135,5 @@ func (a *app) windowShown() bool {
 	if a.winShown != nil {
 		return a.winShown()
 	}
-	return a.win != nil && a.win.IsVisible()
+	return a.win != nil && a.win.IsVisible() && !a.win.IsMinimized()
 }

@@ -120,11 +120,11 @@ func main() {
 
 	mygo.App.WhenReady(func() {
 		a.openWindow()         // shell.go
+		a.connectWindowLife()  // before openTray: a failed icon can show the window
 		a.connectFeedback()    // feedback.go: Settings → Feedback, the outbox sent
 		a.applyBeta()          // updates.go: betas or not, before the first check
 		a.startHelper()        // helperlink.go
 		a.openTray()           // tray.go: the menu bar icon
-		a.connectWindowLife()  // tray.go
 		a.watchBundle()        // updates.go: an update installed while it runs
 		a.expireRecordings()   // history_retry.go: recordings kept for a retry, past their time
 		a.startAnnouncements() // announcements.go: news from actnow.dev, as cards

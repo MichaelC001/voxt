@@ -194,8 +194,13 @@ func (a *app) connectWindowLife() {
 		}
 	})
 	a.win.OnClosed(func() { mygo.App.Quit() })
-	a.win.OnShow(func() { a.post(a.windowBack) })
-	a.win.OnHide(func() { a.post(a.windowAway) })
+	// Mark it away immediately, before queued updates run. A covered or
+	// unfocused window still counts as shown. Only resuming needs a redraw.
+	a.win.OnHide(a.windowAway)
+	a.win.OnMinimize(a.windowAway)
+	resume := func() { a.dispatch(a.windowBack) }
+	a.win.OnShow(resume)
+	a.win.OnRestore(resume)
 	mygo.App.OnActivate(func(bool) { a.post(a.showMainWindow) })
 	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) { a.quitting = true })
 	mygo.App.OnQuitCanceled(func() { a.quitting = false })

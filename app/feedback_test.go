@@ -223,9 +223,15 @@ func TestSendFeedbackMenuPaletteAndTray(t *testing.T) {
 	if tray == nil {
 		t.Fatal("no Send Feedback in the menu bar")
 	}
+	f.a.windowAway()
+	rev := f.a.rev.Peek()
 	tray(nil, nil)
-	if !f.a.fbWin.IsOpen() {
-		t.Fatal("the menu bar did not open the window")
+	f.frames()
+	if !f.a.fbWin.IsOpen() || !has(f.wt, "Send Feedback") {
+		t.Fatal("the menu bar did not open the feedback window")
+	}
+	if f.a.rev.Peek() != rev {
+		t.Fatal("feedback refreshed the hidden main window")
 	}
 
 	a, _, tt := newTestApp(t) // no Manager

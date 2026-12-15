@@ -88,3 +88,42 @@ func TestSessionRedraws(t *testing.T) {
 	a.postSession(session.Snapshot{Rev: s.Rev - 1, State: session.Recording})
 	flush(0, 0)
 }
+
+// A hidden shell is still the main-thread queue for the session and
+// other windows. Only its own refresh should wait.
+func TestHiddenSessionRedraws(t *testing.T) {
+	a := &app{shellState: newShellState(), rev: ui.NewSignal[uint64](0), ovRev: ui.NewSignal[uint64](0)}
+	a.connectEvents()
+	var queue []func()
+	a.postQueue = func(fn func()) { queue = append(queue, fn) }
+	a.windowAway()
+	var posts int
+	for i := range 100 {
+		a.postSession(session.Snapshot{Rev: uint64(i + 1), ID: "background", Kind: store.KindTranscribe, State: session.Recording})
+		a.post(func() { posts++ })
+	}
+	for _, fn := range queue {
+		fn()
+	}
+	if posts != 100 || a.sess.Rev != 100 || a.ovRev.Peek() != 100 || a.ov.mode != ovRecording {
+		t.Fatalf("hidden: %d posts, session %d, overlay %d (%v)", posts, a.sess.Rev, a.ovRev.Peek(), a.ov.mode)
+	}
+	if n := a.rev.Peek(); n != 0 {
+		t.Fatalf("hidden: %d main-window updates", n)
+	}
+
+	// Show and Restore can overlap. A queued callback must not resume
+	// while still minimized or after another Hide.
+	shown := false
+	a.winShown = func() bool { return shown }
+	a.windowBack()
+	if !a.winAway || a.rev.Peek() != 0 {
+		t.Fatal("resumed before the window was shown and restored")
+	}
+	shown = true
+	a.windowBack()
+	a.windowBack()
+	if a.winAway || a.rev.Peek() != 1 {
+		t.Fatalf("return: %d main-window updates, want one", a.rev.Peek())
+	}
+}
