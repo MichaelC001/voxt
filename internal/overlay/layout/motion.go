@@ -17,6 +17,11 @@ import (
 const (
 	SpringResponse = 0.38 // seconds
 	SpringDamping  = 0.8
+	// ScrollResponse and ScrollDamping pace the live text's horizontal
+	// glide: critically damped so rapid streaming chunks keep moving
+	// without overshooting or snapping back.
+	ScrollResponse = 0.22 // seconds
+	ScrollDamping  = 1.0
 	// FadeIn is how long a new mode's content takes to show (Voxt's
 	// opacity transition), from none.
 	FadeIn = 200 * time.Millisecond
@@ -161,3 +166,90 @@ func ContentAlpha(d time.Duration) float64 {
 	u := 1 - float64(d)/float64(FadeIn)
 	return 1 - u*u*u
 }
+
+// Scroll is a 1D critically-damped offset follower for the pill's live
+// text line. Retargeting keeps velocity so streaming ASR and LLM updates
+// glide instead of stopping and restarting.
+type Scroll struct {
+	pos, vel float64
+	from, to float64
+	at       time.Time
+	moving   bool
+}
+
+// Snap puts the offset at to, at rest.
+func (s *Scroll) Snap(to float64) {
+	s.pos, s.from, s.to = to, to, to
+	s.vel = 0
+	s.moving = false
+}
+
+// Shift translates the scroll coordinate system by delta DIPs without
+// disturbing position on screen or velocity when a centred container widens.
+func (s *Scroll) Shift(delta float64) {
+	s.pos += delta
+	s.from += delta
+	s.to += delta
+}
+
+// Set aims the offset at to from where it is at now, preserving velocity.
+func (s *Scroll) Set(to float64, now time.Time) {
+	if math.Abs(to-s.to) < 1e-6 {
+		return
+	}
+	s.Step(now)
+	if math.Abs(s.pos-to) <= 0.2 && math.Abs(s.vel) <= 2 {
+		s.Snap(to)
+		return
+	}
+	s.from, s.to = s.pos, to
+	if !s.moving {
+		s.vel = 0
+	}
+	s.at, s.moving = now, true
+}
+
+// Step advances the offset to now and returns it.
+func (s *Scroll) Step(now time.Time) float64 {
+	if !s.moving {
+		return s.pos
+	}
+	d := now.Sub(s.at)
+	if d < 0 {
+		return s.pos
+	}
+	if d > motionGap {
+		s.Snap(s.to)
+		return s.pos
+	}
+	w := 2 * math.Pi / ScrollResponse
+	k, c := w*w, 2*ScrollDamping*w
+	n := int(d / motionStep)
+	dt := motionStep.Seconds()
+	lo, hi := min(s.from, s.to), max(s.from, s.to)
+	for range n {
+		a := -k*(s.pos-s.to) - c*s.vel
+		s.vel += a * dt
+		s.pos += s.vel * dt
+		if s.pos <= lo || s.pos >= hi {
+			s.pos = min(max(s.pos, lo), hi)
+			if s.pos == s.to || (s.vel < 0) == (s.pos == lo) {
+				s.vel = 0
+			}
+		}
+	}
+	s.at = s.at.Add(time.Duration(n) * motionStep)
+	if math.Abs(s.pos-s.to) <= 0.2 && math.Abs(s.vel) <= 2 {
+		s.Snap(s.to)
+	}
+	return s.pos
+}
+
+// Moving reports whether the offset is still gliding to its target.
+func (s *Scroll) Moving() bool { return s.moving }
+
+// Now returns the current offset as of the last step.
+func (s *Scroll) Now() float64 { return s.pos }
+
+// Target returns the offset it is gliding toward.
+func (s *Scroll) Target() float64 { return s.to }

@@ -6,7 +6,6 @@ package main
 
 import (
 	"math"
-	"slices"
 	"strings"
 
 	"github.com/egoist/mygo"
@@ -67,26 +66,6 @@ func (k ovSized) span() ui.Span {
 // ovMeasured is a text's size, measured.
 type ovMeasured struct{ w, h float32 }
 
-// One caption per visible pill. Level updates and motion frames reuse the
-// normalized line and its layout (data only, never elements). A revision
-// drops the old line, including its measured size and fade.
-type liveCaption struct {
-	id, raw, text string
-	size          ovMeasured
-	measured      bool
-	width, at     float32
-	shown         string
-	spans         []ui.Span
-}
-
-func (c *liveCaption) measure() bool {
-	if c.measured || c.text == "" {
-		return false
-	}
-	c.size, c.measured = liveTextKey(c.text).measure(), true
-	return true
-}
-
 func liveTextKey(text string) ovSized {
 	return ovSized{text, layout.LiveSize, layout.LiveWeight, 0}
 }
@@ -114,14 +93,19 @@ func (a *app) ovText(k ovSized) (ovMeasured, bool) {
 		w, h := a.measureHook(k)
 		return ovMeasured{w, h}, true
 	}
-	if c := &a.ov.caption; c.measured && k == liveTextKey(c.text) {
+	if c := &a.ov.caption; c.text != "" && k == liveTextKey(c.text) {
+		c.measure()
 		return c.size, true
 	}
 	if m, ok := a.ov.textW[k]; ok {
 		return m, true
 	}
-	w, h := guessText(k)
-	return ovMeasured{w, h}, false
+	m := k.measure()
+	if a.ov.textW == nil || len(a.ov.textW) > 256 {
+		a.ov.textW = map[ovSized]ovMeasured{}
+	}
+	a.ov.textW[k] = m
+	return m, true
 }
 
 // guessText guesses k's size: its width (textWidth), and its lines
@@ -140,57 +124,10 @@ func guessText(k ovSized) (float32, float32) {
 	return min(w, k.wrap), float32(lines) * line
 }
 
-// overlayTexts lists the other texts to measure for this face.
-func (a *app) overlayTexts() []ovSized {
-	var out []ovSized
-	switch a.ov.mode {
-	case ovNotice:
-		if a.notice != nil {
-			out = append(out, noticeText(a.notice.text))
-		}
-	case ovRecording, ovWorking:
-		if name := uitext.SceneShort(a.sess); name != "" {
-			out = append(out, sceneText(name))
-		}
-	case ovAnswer:
-		out = cardTexts(a.cardNow()) // overlay_card.go
-	}
-	return out
-}
-
 func (k ovSized) measure() ovMeasured {
 	sp := k.span()
 	l := ui.ShapeRichText([]ui.Span{sp}, sp.Style, k.wrap)
 	return ovMeasured{l.Width, l.Height}
-}
-
-// overlayMeasure measures, in the overlay's build, the texts the face's
-// size was guessed from. Keep only the current caption, ready for liveLine;
-// fit the face on the next turn (the build pass resizes nothing).
-// A window that shows again stays transparent until then: the fitting
-// is posted before the reveal.
-func (a *app) overlayMeasure() {
-	newLine := a.ov.caption.measure()
-	var keys []ovSized
-	var sizes []ovMeasured
-	for _, k := range a.overlayTexts() {
-		if _, ok := a.ov.textW[k]; ok || slices.Contains(keys, k) {
-			continue
-		}
-		keys, sizes = append(keys, k), append(sizes, k.measure())
-	}
-	if !newLine && len(keys) == 0 {
-		return
-	}
-	a.dispatch(func() {
-		if a.ov.textW == nil || len(a.ov.textW) > 256 {
-			a.ov.textW = map[ovSized]ovMeasured{}
-		}
-		for i, k := range keys {
-			a.ov.textW[k] = sizes[i]
-		}
-		a.overlayRestyle()
-	})
 }
 
 // textWidth guesses how wide text is at size DIPs: a wide (CJK) letter

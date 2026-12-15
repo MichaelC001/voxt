@@ -1,9 +1,11 @@
 package main
 
 import (
+	"github.com/hehehai/VoxtMini/internal/settings"
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -122,5 +124,95 @@ func TestOverlayCaption(t *testing.T) {
 	tt.Frame()
 	if c.raw != "" || c.text != "" || c.spans != nil {
 		t.Fatal("closed pill retained text")
+	}
+}
+
+// Growing ASR and LLM text glides smoothly left across frames without
+// teleporting or jumping back; switching from ASR Partial to LLM Draft
+// snaps cleanly to the new draft instead of flying across empty space.
+func TestOverlayLiveCaptionSmoothScroll(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	a := &app{ovRev: ui.NewSignal[uint64](0), moveHook: true, clock: func() time.Time { return now }}
+	a.prefs.Overlay = settings.Defaults().Overlay
+	a.sess = session.Snapshot{ID: "glide", Kind: store.KindTranscribe, State: session.Recording,
+		Partial: strings.Repeat("Tomorrow let's review the notes. ", 12)}
+	a.overlaySync()
+	tt := hudTester(a.overlayView, layout.LiveMaxW+2*layout.Pad, layout.LiveH+2*layout.Pad)
+	defer tt.Close()
+	tt.Frame()
+
+	c := &a.ov.caption
+	startX := c.scroll.Now()
+	if startX >= 0 || c.scroll.Moving() {
+		t.Fatalf("initial overflowing caption: pos %v moving %v", startX, c.scroll.Moving())
+	}
+
+	// Appending more speech starts a smooth leftward scroll.
+	a.sess.Partial += "And send the summary to the team right after lunch."
+	a.overlaySync()
+	targetX := c.scroll.Target()
+	if !c.scroll.Moving() || targetX >= startX-20 {
+		t.Fatalf("append did not start smooth scroll: start %v target %v moving %v", startX, targetX, c.scroll.Moving())
+	}
+	prev := startX
+	moved := 0
+	for i := 1; i <= 30; i++ {
+		now = now.Add(16 * time.Millisecond)
+		tt.Frame()
+		cur := c.scroll.Now()
+		if cur > prev || cur < targetX {
+			t.Fatalf("frame %d: pos %v jumped outside [%v, %v]", i, cur, targetX, prev)
+		}
+		if cur < prev {
+			moved++
+		}
+		prev = cur
+		if !c.scroll.Moving() {
+			break
+		}
+	}
+	if moved < 4 || c.scroll.Moving() || c.scroll.Now() != targetX {
+		t.Fatalf("scroll did not glide cleanly: moved %d moving %v at %v want %v", moved, c.scroll.Moving(), c.scroll.Now(), targetX)
+	}
+
+	// Growing medium text widens the pill box: the text must keep its
+	// screen-centre X on frame 0 and glide smoothly instead of jumping.
+	a.sess = session.Snapshot{ID: "widen", Kind: store.KindTranscribe, State: session.Recording,
+		Partial: "Meet at three tomorrow"}
+	a.overlaySync()
+	tt.Frame()
+	oldBoxW := c.boxW
+	oldScreenX := -float64(oldBoxW)/2 + c.scroll.Now()
+	a.sess.Partial = "Meet at three tomorrow afternoon with the whole team"
+	a.overlaySync()
+	if c.boxW <= oldBoxW {
+		t.Fatalf("expected pill box to widen: %v -> %v", oldBoxW, c.boxW)
+	}
+	newScreenX := -float64(c.boxW)/2 + c.scroll.Now()
+	if diff := newScreenX - oldScreenX; diff < -0.5 || diff > 0.5 {
+		t.Fatalf("widening jumped text screen X: %v -> %v (diff %v)", oldScreenX, newScreenX, diff)
+	}
+	if !c.scroll.Moving() {
+		t.Fatal("widening did not start smooth text glide")
+	}
+
+	// Switching from Partial to LLM Draft snaps cleanly instead of gliding
+	// from far negative scroll across to a short centered draft.
+	a.sess.State, a.sess.Draft = session.Composing, "明天见"
+	a.overlaySync()
+	if c.scroll.Moving() || c.scroll.Now() <= 0 {
+		t.Fatalf("draft switch should snap centered: pos %v moving %v", c.scroll.Now(), c.scroll.Moving())
+	}
+
+	// Streaming more LLM draft tokens glides smoothly once overflowing.
+	a.sess.Draft = strings.Repeat("这是大语言模型流式输出的整理结果，", 10)
+	a.overlaySync()
+	now = now.Add(time.Second)
+	tt.Frame()
+	d0 := c.scroll.Now()
+	a.sess.Draft += "继续流式输出更多内容以触发平滑滚动。"
+	a.overlaySync()
+	if !c.scroll.Moving() || c.scroll.Target() >= d0-20 {
+		t.Fatalf("draft append did not glide: start %v target %v moving %v", d0, c.scroll.Target(), c.scroll.Moving())
 	}
 }

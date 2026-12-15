@@ -7,14 +7,17 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/hehehai/VoxtMini/internal/compose"
 	"github.com/hehehai/VoxtMini/internal/deliver"
 	"github.com/hehehai/VoxtMini/internal/overlay/layout"
 	"github.com/hehehai/VoxtMini/internal/session"
 	"github.com/hehehai/VoxtMini/internal/settings"
+	"github.com/hehehai/VoxtMini/internal/store"
 )
 
 // motionApp is a test app whose overlay moves (moveHook) on a clock the
@@ -162,6 +165,87 @@ func TestOverlaySizeMoves(t *testing.T) {
 				t.Errorf("reduced motion moves: %+v", m.ov.frame)
 			}
 		})
+	}
+}
+
+// VibrancyStyle must carry a non-empty content Frame so MyGo marks the
+// macOS surface framed and presents Metal frames in the same Core
+// Animation transaction as NSVisualEffectView.
+func TestOverlayMaterialFrameSynced(t *testing.T) {
+	o := settings.Defaults().Overlay
+	s := layout.Shape{W: 220, H: 64, R: 20}
+	st := overlayVibrancyStyle(o, layout.LiveMaxW, layout.LiveH, s)
+	wantFrame := mygo.Rectangle{Width: layout.LiveMaxW + 2*layout.Pad, Height: layout.LiveH + 2*layout.Pad}
+	if st.Frame != wantFrame || !st.Dark || st.Radius != 20 {
+		t.Fatalf("vibrancy style %+v, want frame %+v", st, wantFrame)
+	}
+}
+
+// Opening the answer card measures synchronously on frame 0 and keeps the
+// card mounted across spring frames, spinner ticks, follow-up audio levels
+// and streamed LLM draft chunks.
+func TestOverlayCardPersistentAcrossMotionAndStreaming(t *testing.T) {
+	m := newMotionApp(t, "bottom")
+	m.measureHook = nil // real synchronous CoreText/layout measurement
+	snap(m.app, session.Snapshot{ID: "c1", Kind: store.KindRewrite, State: session.Composing, Partial: "rewrite this"})
+	tt := hudTester(m.overlayView, layout.AnswerW+2*layout.Pad, layout.CardMaxH+2*layout.Pad)
+	defer tt.Close()
+	tt.Frame()
+
+	// Transition from pill to LLM answer card: exact height immediately,
+	// zero card rebuilds while springing and fading in.
+	snap(m.app, session.Snapshot{
+		ID: "c1", Kind: store.KindRewrite, State: session.Done, Card: true,
+		Delivery: deliver.ReasonCard, Raw: "rewrite this", Title: "Reply",
+		Result: "Hello team, the release moves to Thursday so we can finish polishing the overlay animations first.",
+	})
+	if !m.ov.motion.Moving() || m.ov.mode != ovAnswer || m.ov.roomH != m.ov.h {
+		t.Fatalf("card transition: mode %v moving %v roomH %d h %d", m.ov.mode, m.ov.motion.Moving(), m.ov.roomH, m.ov.h)
+	}
+	cardBefore := m.ov.cardRev.Peek()
+	for i := 1; i <= 25; i++ {
+		m.now = m.now.Add(16 * time.Millisecond)
+		tt.Frame()
+		if m.ov.cardRev.Peek() != cardBefore {
+			t.Fatalf("spring frame %d rebuilt answer card (%d -> %d)", i, cardBefore, m.ov.cardRev.Peek())
+		}
+	}
+	if m.ov.motion.Moving() || m.contentAlpha() < 1 {
+		t.Fatalf("card did not finish spring/fade: moving %v alpha %v", m.ov.motion.Moving(), m.contentAlpha())
+	}
+
+	// Follow-up conversation: recording audio ticks and streamed LLM draft
+	// tokens must not rebuild the card's ScrollView on every tick/chunk.
+	m.answer.conversation = true
+	m.answer.turns = []compose.Turn{{Instruction: "rewrite this", Answer: compose.Answer{Title: "Reply", Content: m.answer.text}}}
+	m.followUp = m.answer.id
+	snap(m.app, session.Snapshot{ID: "c2", Kind: store.KindRewrite, State: session.Recording, HeardAt: m.now, Levels: []float64{0.3, 0.6}})
+	tt.Frame()
+	cardBefore = m.ov.cardRev.Peek()
+	for i := range 5 {
+		snap(m.app, session.Snapshot{ID: "c2", Kind: store.KindRewrite, State: session.Recording, HeardAt: m.now, Levels: []float64{0.4 + float64(i)*0.1}})
+		m.tickOverlay()
+		tt.Frame()
+	}
+	if m.ov.cardRev.Peek() != cardBefore {
+		t.Fatalf("follow-up recording ticks rebuilt card: %d -> %d", cardBefore, m.ov.cardRev.Peek())
+	}
+
+	// Start LLM draft streaming in follow-up bubble: structure builds once,
+	// subsequent streamed chunks update in place without bumping cardRev.
+	snap(m.app, session.Snapshot{ID: "c2", Kind: store.KindRewrite, State: session.Composing, Raw: "make it shorter", Draft: "Sure"})
+	tt.Frame()
+	cardBefore = m.ov.cardRev.Peek()
+	for _, chunk := range []string{"Sure, here", "Sure, here is a shorter", "Sure, here is a shorter version for you."} {
+		snap(m.app, session.Snapshot{ID: "c2", Kind: store.KindRewrite, State: session.Composing, Raw: "make it shorter", Draft: chunk})
+		m.now = m.now.Add(40 * time.Millisecond)
+		tt.Frame()
+	}
+	if m.ov.cardRev.Peek() != cardBefore {
+		t.Fatalf("follow-up draft streaming rebuilt card: %d -> %d", cardBefore, m.ov.cardRev.Peek())
+	}
+	if !strings.Contains(strings.Join(tt.Texts(), "\n"), "shorter version for you.") {
+		t.Fatalf("live bubble did not show latest streamed draft: %q", firstTexts(tt))
 	}
 }
 

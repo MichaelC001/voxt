@@ -27,6 +27,7 @@ import (
 	mygostyle "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/hehehai/VoxtMini/internal/overlay/layout"
+	"github.com/hehehai/VoxtMini/internal/settings"
 )
 
 // ovTime is the overlay's time: the clock's in tests.
@@ -37,13 +38,17 @@ func (a *app) ovTime() time.Time {
 	return time.Now()
 }
 
+// overlayCanMove says whether a size or live-scroll change animates.
+func (a *app) overlayCanMove(move bool) bool {
+	return move && (a.ov.opaque || !a.overlayNative()) && (a.overlayNative() || a.moveHook) && !a.prefs.Appearance.ReduceMotion
+}
+
 // overlayFit gives the face its new size w × h in mode: it moves there
 // when it shows and may move (move), else it is there at once. It says
 // the window's frame: the face's room while it moves.
 func (a *app) overlayFit(mode overlayMode, w, h int, move bool) mygo.Rectangle {
 	to := layout.Shape{W: float64(w), H: float64(h), R: float64(faceRadius(a.prefs.Overlay, mode, h))}
-	move = move && (a.ov.opaque || !a.overlayNative()) && (a.overlayNative() || a.moveHook) && !a.prefs.Appearance.ReduceMotion
-	if move {
+	if a.overlayCanMove(move) {
 		now := a.ovTime()
 		if faceKind(mode) != faceKind(a.ov.mode) {
 			a.ov.modeAt = now
@@ -58,54 +63,112 @@ func (a *app) overlayFit(mode overlayMode, w, h int, move bool) mygo.Rectangle {
 		mw, mh := layout.Room(&a.ov.motion)
 		rw, rh = max(mw, a.ov.roomW), max(mh, a.ov.roomH)
 	}
+	if a.ov.win != nil {
+		switch mode {
+		case ovRecording, ovWorking:
+			// Click-through pill window: reserve its live room up front so
+			// growing text springs inside a steady window without resizing.
+			rw = max(rw, layout.LiveMaxW)
+			rh = max(rh, layout.LiveH)
+		case ovAnswer:
+			// While a follow-up answer streams in, keep room up to CardMaxH so
+			// new lines spring smoothly and the window settles once at the end.
+			if v := a.cardNow(); v.conversation && v.busy {
+				rh = max(rh, layout.CardMaxH)
+			}
+		}
+	}
 	a.ov.roomW, a.ov.roomH = rw, rh
 	return layout.Frame(a.ov.area, a.prefs.Overlay, rw, rh)
 }
 
-// faceKind tells the faces apart whose content differs: the pill (the
-// recording's and the work's), a notice, the card.
-func faceKind(m overlayMode) overlayMode {
-	if m == ovWorking {
-		return ovRecording
-	}
-	return m
+// overlayFrameActive reports whether the overlay needs display-rate frames.
+func (a *app) overlayFrameActive() bool {
+	return a.ov.reveal || a.ov.motion.Moving() || a.contentAlpha() < 1 || a.ov.caption.scroll.Moving()
 }
 
-// overlayShape is the face's shape in this frame of the overlay's view:
-// it moves the face to now, keeps frames coming while it moves, insets
-// the window's material to it in the same frame, and once the face
-// rests shrinks the window to it (on the next turn of the main loop: the
-// build resizes nothing). Main thread, in the build.
-func (a *app) overlayShape() layout.Shape {
-	c := ui.Current()
-	m := &a.ov.motion
-	if m.Moving() && c.Preferences().ReduceMotion {
-		m.Snap(m.Target())
-		a.ov.modeAt = time.Time{}
+func (a *app) startOverlayFrameLoop() {
+	if a.ov.frameLoop != nil && a.overlayFrameActive() {
+		a.ov.frameLoop.Start()
 	}
-	s := m.Step(a.ovTime())
-	if m.Moving() || a.contentAlpha() < 1 {
-		if a.ov.frameLoop != nil {
-			a.ov.frameLoop.Start()
+}
+
+func (a *app) overlayTargetRoom() (int, int, bool) {
+	wantW, wantH := a.ov.w, a.ov.h
+	if a.ov.win != nil {
+		switch a.ov.mode {
+		case ovRecording, ovWorking:
+			wantW = max(wantW, layout.LiveMaxW)
+			wantH = max(wantH, layout.LiveH)
+		case ovAnswer:
+			if v := a.cardNow(); v.conversation && v.busy {
+				return a.ov.roomW, a.ov.roomH, false
+			}
 		}
 	}
-	a.syncOverlayMaterial()
-	if !m.Moving() && (a.ov.roomW != a.ov.w || a.ov.roomH != a.ov.h) {
-		a.dispatch(a.overlaySettle)
+	return wantW, wantH, a.ov.roomW != wantW || a.ov.roomH != wantH
+}
+
+// stepOverlayFrame advances face shape, fade-in opacity and live caption
+// scroll for the current display frame without rebuilding the overlay tree.
+func (a *app) stepOverlayFrame() bool {
+	if a.ov.reveal {
+		// This frame draws the new face: turn opaque on the next turn.
+		a.ov.reveal = false
+		a.dispatch(a.revealOverlay)
 	}
-	return s
+	reduce := a.prefs.Appearance.ReduceMotion
+	if !reduce && a.ovCtx != nil {
+		reduce = a.ovCtx.Preferences().ReduceMotion
+	}
+	m := &a.ov.motion
+	if reduce {
+		if m.Moving() {
+			m.Snap(m.Target())
+		}
+		a.ov.modeAt = time.Time{}
+		if a.ov.caption.scroll.Moving() {
+			a.ov.caption.scroll.Snap(a.ov.caption.scroll.Target())
+		}
+	}
+	now := a.ovTime()
+	prevShape := m.Now()
+	wasMoving := m.Moving()
+	wasFading := !a.ov.modeAt.IsZero()
+	curShape := m.Step(now)
+	alpha := a.contentAlpha()
+	if curShape != prevShape || wasMoving || wasFading {
+		a.syncOverlayMaterial()
+		bumpOvSig(a.ov.frameRev)
+	} else {
+		a.syncOverlayMaterial()
+	}
+	if (a.ov.mode == ovRecording || a.ov.mode == ovWorking) && a.ov.caption.stepScroll(now) {
+		bumpOvSig(a.ov.liveRev)
+	}
+	if !m.Moving() {
+		if _, _, need := a.overlayTargetRoom(); need {
+			a.dispatch(a.overlaySettle)
+		}
+	}
+	return m.Moving() || alpha < 1 || a.ov.caption.scroll.Moving()
 }
 
 // overlaySettle shrinks the window to the face once it rests.
 func (a *app) overlaySettle() {
-	if !a.ov.shown || a.ov.motion.Moving() || (a.ov.roomW == a.ov.w && a.ov.roomH == a.ov.h) {
+	if !a.ov.shown || a.ov.motion.Moving() {
 		return
 	}
-	a.ov.roomW, a.ov.roomH = a.ov.w, a.ov.h
-	frame := layout.Frame(a.ov.area, a.prefs.Overlay, a.ov.w, a.ov.h)
+	wantW, wantH, need := a.overlayTargetRoom()
+	if !need {
+		return
+	}
+	a.ov.roomW, a.ov.roomH = wantW, wantH
+	frame := layout.Frame(a.ov.area, a.prefs.Overlay, wantW, wantH)
 	moved := frame != a.ov.frame
 	a.ov.frame = frame
 	if a.ov.win == nil {
+		bumpOvSig(a.ov.frameRev)
 		a.bumpOverlay()
 		return
 	}
@@ -113,7 +176,7 @@ func (a *app) overlaySettle() {
 		a.ov.win.SetContentBounds(frame)
 	}
 	a.syncOverlayMaterial()
-	a.bumpOverlay()
+	bumpOvSig(a.ov.frameRev)
 }
 
 // contentAlpha is how opaque the face's content is: a new face's fades in.
@@ -128,20 +191,48 @@ func (a *app) contentAlpha() float64 {
 	return v
 }
 
+func overlayVibrancyStyle(o settings.Overlay, roomW, roomH int, s layout.Shape) mygo.VibrancyStyle {
+	top, right, bottom, left := layout.Inset(o, roomW, roomH, s)
+	return mygo.VibrancyStyle{
+		Frame:  mygo.Rectangle{Width: roomW + 2*layout.Pad, Height: roomH + 2*layout.Pad},
+		Top:    top,
+		Right:  right,
+		Bottom: bottom,
+		Left:   left,
+		Radius: s.R,
+		Dark:   true,
+	}
+}
+
 // syncOverlayMaterial shapes the window's material to the face where it
 // is: inside the shadow's margin and its room's free part, with the
-// face's corners, dark.
+// face's corners, dark. Giving Frame has MyGo present Metal frames in the
+// same Core Animation transaction as the material, preventing edge flash.
 func (a *app) syncOverlayMaterial() {
-	if a.ov.win == nil {
+	if a.ov.win == nil || a.ov.roomW <= 0 || a.ov.roomH <= 0 {
 		return
 	}
-	s := a.ov.motion.Now()
-	top, right, bottom, left := layout.Inset(a.prefs.Overlay, a.ov.roomW, a.ov.roomH, s)
-	style := mygo.VibrancyStyle{Top: top, Right: right, Bottom: bottom, Left: left, Radius: s.R, Dark: true}
+	style := overlayVibrancyStyle(a.prefs.Overlay, a.ov.roomW, a.ov.roomH, a.ovShapeNow())
 	if style != a.ov.style {
 		a.ov.style = style
 		a.ov.win.SetVibrancyStyle(style)
 	}
+}
+
+func (a *app) ovShapeNow() layout.Shape {
+	s := a.ov.motion.Now()
+	if s.W == 0 && a.ov.w > 0 {
+		return layout.Shape{W: float64(a.ov.w), H: float64(a.ov.h), R: float64(faceRadius(a.prefs.Overlay, a.ov.mode, a.ov.h))}
+	}
+	return s
+}
+
+func (a *app) ovFaceOverflow() mygostyle.OverflowMode {
+	s := a.ovShapeNow()
+	if s.W < float64(a.ov.w) || s.H < float64(a.ov.h) {
+		return mygostyle.Clip
+	}
+	return mygostyle.Visible
 }
 
 // faceFit sizes the face as it moves: s is its shape now, w × h its
@@ -186,14 +277,13 @@ func (f faceFit) content(fn func()) {
 	e.Children(fn)
 }
 
-// overlayFaceFit is the face's fit in this frame (overlayShape); none
-// before the overlay showed.
-func (a *app) overlayFaceFit() faceFit {
-	if a.ov.w == 0 {
-		return faceFit{}
+// faceKind tells the faces apart whose content differs: the pill (the
+// recording's and the work's), a notice, the card.
+func faceKind(m overlayMode) overlayMode {
+	if m == ovWorking {
+		return ovRecording
 	}
-	s := a.overlayShape()
-	return faceFit{s: s, w: a.ov.w, h: a.ov.h, alpha: float32(a.contentAlpha())}
+	return m
 }
 
 // overlayJustify places the face in its room: on the anchor edge.

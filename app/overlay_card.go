@@ -214,16 +214,89 @@ func cardBlocks(v cardView) []cardBlock {
 	return []cardBlock{{text: ovSized{text, layout.CardTextSize, layout.CardTextWeight, layout.CardBodyW}, color: ovCardText, selectable: text != ""}}
 }
 
-// cardTexts are the texts the card's height depends on.
-func cardTexts(v cardView) []ovSized {
-	var out []ovSized
-	for _, b := range cardBlocks(v) {
-		out = append(out, b.text)
-		if b.title.text != "" {
-			out = append(out, b.title)
+// ovCardKey captures the structural state of the answer card so audio
+// levels, spinner ticks, spring frames and live follow-up text streaming
+// never tear down the card or its ScrollView.
+type ovCardKey struct {
+	id           string
+	sessID       string
+	kind         store.Kind
+	title        string
+	text         string
+	msg          string
+	why          string
+	lang         string
+	target       string
+	failed       bool
+	conversation bool
+	busy         bool
+	recording    bool
+	canInsert    bool
+	canCopy      bool
+	canFollowUp  bool
+	canStop      bool
+	canRetry     bool
+	canLang      bool
+	langOpen     bool
+	copied       bool
+	bubbleCopied string
+	turns        int
+	hasLiveUser  bool
+	hasLiveBot   bool
+	liveTitle    string
+}
+
+func (a *app) overlayCardKey() ovCardKey {
+	v := a.cardNow()
+	k := ovCardKey{
+		id: a.answer.id, sessID: a.sess.ID,
+		kind: v.kind, title: v.title, msg: v.msg, why: v.why, lang: v.lang, target: v.target,
+		failed: v.failed != nil, conversation: v.conversation, busy: v.busy, recording: v.recording,
+		canInsert: v.canInsert, canCopy: v.canCopy, canFollowUp: v.canFollowUp,
+		canStop: v.canStop, canRetry: v.canRetry, canLang: v.canLang,
+		langOpen: a.answer.langOpen, copied: v.copied, bubbleCopied: a.ov.bubbleCopied,
+		turns: len(a.answer.turns),
+	}
+	if !v.conversation {
+		k.text = v.text
+	} else {
+		for _, b := range v.bubbles {
+			if !b.live {
+				continue
+			}
+			if b.user {
+				k.hasLiveUser = true
+			} else {
+				k.hasLiveBot = true
+				k.liveTitle = strings.TrimSpace(b.title)
+			}
 		}
 	}
-	return out
+	return k
+}
+
+func (a *app) cardLiveText(user bool) string {
+	s := a.sess
+	var text string
+	if user {
+		text = cmpOr(strings.TrimSpace(s.Raw), strings.TrimSpace(s.Partial))
+	} else {
+		text = strings.TrimSpace(s.Draft)
+	}
+	if text == "" {
+		return "…"
+	}
+	return text
+}
+
+func (a *app) scrollCardToEndIfStreaming() {
+	st := a.ov.cardScroll
+	if st == nil || !a.answer.open || !a.cardNow().conversation {
+		return
+	}
+	if st.Y() >= st.MaxY()-2 {
+		st.ScrollTo(0, math.MaxFloat32)
+	}
 }
 
 // blockHeight is how high b lays out, and whether that was measured.

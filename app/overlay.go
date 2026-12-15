@@ -64,9 +64,15 @@ func (m overlayMode) String() string {
 type overlayState struct {
 	ov struct {
 		win        *mygo.Window
-		tickCancel func()        // cancels the next periodic overlay tick
-		frameLoop  *ui.FrameLoop // drives overlay motion frames in 1.0
-		shown      bool          // it shows (or should: the tests have no window)
+		tickCancel func()             // cancels the next periodic overlay tick
+		frameLoop  *ui.FrameLoop      // drives overlay motion frames in 1.0
+		frameRev   *ui.Signal[uint64] // face geometry & fade-in opacity (60–120 fps)
+		tickRev    *ui.Signal[uint64] // waveform, loader, spinner, starting icon, clock
+		liveRev    *ui.Signal[uint64] // live caption text, spans, smooth scroll pose
+		cardRev    *ui.Signal[uint64] // answer card structure/content updates
+		cardKey    ovCardKey
+		cardKeySet bool
+		shown      bool // it shows (or should: the tests have no window)
 		// visible: the window is on screen; it stays while it fades out.
 		visible bool
 		mode    overlayMode
@@ -206,6 +212,7 @@ func (a *app) overlayModeNow() overlayMode {
 // shows again is first transparent, until its view built the new face
 // (reveal): no frame of the last face shows.
 func (a *app) overlaySync() {
+	a.ensureOvSignals()
 	mode := a.overlayModeNow()
 	if mode != ovRecording && mode != ovWorking {
 		a.ov.caption = liveCaption{}
@@ -216,6 +223,8 @@ func (a *app) overlaySync() {
 		// it again.
 		a.ov.mode, a.ov.shown = mode, false
 		a.ov.live.id, a.ov.live.w = "", 0
+		a.ov.cardKeySet = false
+		a.stopOverlayTimers()
 		if was {
 			a.overlayFadeOut()
 		}
@@ -236,11 +245,12 @@ func (a *app) overlaySync() {
 	if a.ov.epoch.IsZero() {
 		a.ov.epoch = time.Now()
 	}
+	a.syncOverlayCaption(was)
 	pass := mode == ovRecording || mode == ovWorking
 	defer a.syncLangMenu() // overlay_lang.go: the language menu follows the card
 	if !a.overlayNative() {
 		a.ov.passThrough = pass
-		a.bumpOverlay()
+		a.publishOverlayUpdate()
 		return // tests: the state is enough
 	}
 	if a.ov.win == nil {
@@ -267,9 +277,10 @@ func (a *app) overlaySync() {
 		a.ov.win.SetContentBounds(frame)
 	}
 	a.syncOverlayMaterial()
-	a.bumpOverlay()
+	a.publishOverlayUpdate()
 	if !was {
 		showFloating(a.ov.win, frame.X, frame.Y)
+		a.startOverlayFrameLoop()
 	}
 }
 
@@ -336,35 +347,88 @@ func (a *app) overlayFace(mode overlayMode) (int, int) {
 	return w, h
 }
 
-// overlayRestyle applies a change of settings.Overlay, or of the measured
-// texts, to the overlay while it shows: its place, its size (the time,
-// the texts) and its face.
+// overlayRestyle applies a change of settings.Overlay, or of the card's
+// state, to the overlay while it shows: its place, its size and its face.
 func (a *app) overlayRestyle() {
 	if !a.ov.shown {
 		return
 	}
+	a.ensureOvSignals()
 	w, h := a.overlayFace(a.ov.mode)
 	frame := a.overlayFit(a.ov.mode, w, h, true)
 	moved := frame != a.ov.frame
 	a.ov.w, a.ov.h, a.ov.frame = w, h, frame
+	a.syncOverlayCaption(true)
 	a.syncLangMenu()
 	if a.ov.win == nil {
-		a.bumpOverlay()
+		a.publishOverlayUpdate()
 		return
 	}
 	if moved {
 		a.ov.win.SetContentBounds(frame)
 	}
 	a.syncOverlayMaterial()
-	a.bumpOverlay()
+	a.publishOverlayUpdate()
 }
 
-// closeOverlay destroys the window (quit).
-func (a *app) closeOverlay() {
+// ensureOvSignals lazily creates the overlay's fine-grained signals so
+// bare test apps that only initialize ovRev keep working.
+func (a *app) ensureOvSignals() {
+	if a.ov.frameRev == nil {
+		a.ov.frameRev = ui.NewSignal[uint64](0)
+	}
+	if a.ov.tickRev == nil {
+		a.ov.tickRev = ui.NewSignal[uint64](0)
+	}
+	if a.ov.liveRev == nil {
+		a.ov.liveRev = ui.NewSignal[uint64](0)
+	}
+	if a.ov.cardRev == nil {
+		a.ov.cardRev = ui.NewSignal[uint64](0)
+	}
+}
+
+func bumpOvSig(sig *ui.Signal[uint64]) {
+	if sig != nil {
+		sig.Set(sig.Peek() + 1)
+	}
+}
+
+// publishOverlayUpdate notifies only the overlay bindings that changed
+// and keeps the frame loop and periodic tick running as needed.
+func (a *app) publishOverlayUpdate() {
+	a.ensureOvSignals()
+	a.bumpOverlay()
+	bumpOvSig(a.ov.frameRev)
+	bumpOvSig(a.ov.tickRev)
+	bumpOvSig(a.ov.liveRev)
+	if a.ov.mode == ovAnswer {
+		key := a.overlayCardKey()
+		if !a.ov.cardKeySet || key != a.ov.cardKey {
+			a.ov.cardKey, a.ov.cardKeySet = key, true
+			bumpOvSig(a.ov.cardRev)
+		}
+		a.scrollCardToEndIfStreaming()
+	} else {
+		a.ov.cardKeySet = false
+	}
+	a.startOverlayFrameLoop()
+	a.syncOverlayTick()
+}
+
+func (a *app) stopOverlayTimers() {
 	if a.ov.tickCancel != nil {
 		a.ov.tickCancel()
 		a.ov.tickCancel = nil
 	}
+	if a.ov.frameLoop != nil {
+		a.ov.frameLoop.Stop()
+	}
+}
+
+// closeOverlay destroys the window (quit).
+func (a *app) closeOverlay() {
+	a.stopOverlayTimers()
 	a.ov.frameLoop = nil
 	a.closeLangWindow()
 	if a.ov.win != nil {
@@ -373,6 +437,7 @@ func (a *app) closeOverlay() {
 	}
 	a.ov.shown, a.ov.visible = false, false
 	a.ov.caption = liveCaption{}
+	a.ov.cardKeySet = false
 }
 
 // overlayTheme is the overlay's theme: the dark tokens, always.

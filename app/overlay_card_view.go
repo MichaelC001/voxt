@@ -78,19 +78,34 @@ func (f cardFace) header() {
 	ui.Icon(ic.Bold).Style(s.Width(layout.CardIcon), s.Height(layout.CardIcon), s.TextColor(s.RGB(255, 255, 255)), s.Opacity(ovCardIconA(v)), s.NoShrink(true)).Label(uitext.KindTitle(v.kind))
 	if v.conversation {
 		// Voxt's: a small waveform in the title's place, moving while a
-		// follow-up records.
-		cardWave(v, f.motion, f.phase)
+		// follow-up records. Isolate it on tickRev so ticks never rebuild
+		// the card or its ScrollView.
+		if a != nil {
+			ui.Dynamic(func() {
+				_ = a.ov.tickRev.Get()
+				cardWave(a.cardNow(), a.overlayMotion(), a.overlayPhase())
+			})
+		} else {
+			cardWave(v, f.motion, f.phase)
+		}
 		ui.Spacer()
 	} else {
 		ui.Text(v.title).Style(s.FontSize(layout.CardTitleSize), s.FontWeight(600), s.TextColor(s.RGB(255, 255, 255)), s.SingleLine(true), s.Ellipsis("…"), s.MinWidth(0), s.Shrink(1))
 		if v.busy {
 			// Voxt's spinner: an arc turning once in 0.9 s, 88 %.
-			ui.Icon(icons.VoxtSpinner.Linear).Style(
+			spin := ui.Icon(icons.VoxtSpinner.Linear).Style(
 				s.Width(12), s.Height(12),
 				s.TextColor(s.RGBA(255, 255, 255, 0.88)),
 				s.NoShrink(true),
-				s.Rotate(float32(math.Mod(f.phase*400, 360))),
 			).Label(i18n.T("Translating…"))
+			if a != nil {
+				spin.Style(ui.LivePose(func() s.Transform {
+					_ = a.ov.tickRev.Get()
+					return s.Transform{Rotate: float32(math.Mod(a.overlayPhase()*400, 360))}
+				}))
+			} else {
+				spin.Style(s.Rotate(float32(math.Mod(f.phase*400, 360))))
+			}
 		}
 		ui.Box().Style(s.Grow(1), s.MinWidth(0)) // Voxt's Spacer(minLength: 12): the gap
 	}
@@ -310,7 +325,17 @@ func (f cardFace) body(bodyH float32) {
 	} else if v.conversation && st.Y() >= st.MaxY()-2 {
 		st.ScrollTo(0, math.MaxFloat32)
 	}
-	ui.ScrollView().Key("ov-card-body").Style(s.Height(bodyH), s.NoShrink(true), s.Margin(layout.CardRuleGap, 0, 0, 0)).TrackScroll(st).Children(blocks)
+	msgH := 0
+	if v.msg != "" {
+		msgH = layout.CardMsgGap + layout.CardMsgH
+	}
+	ui.ScrollView().Key("ov-card-body").Style(
+		s.Height(func() float32 {
+			_ = a.ov.frameRev.Get()
+			return float32(max(a.ov.h-layout.CardChrome-msgH, 0))
+		}),
+		s.NoShrink(true), s.Margin(layout.CardRuleGap, 0, 0, 0),
+	).TrackScroll(st).Children(blocks)
 }
 
 // block draws one piece of the card's text.
@@ -367,7 +392,17 @@ func (f cardFace) bubble(b cardBlock) {
 			if b.title.text != "" {
 				ui.Text(b.title.text).Style(s.FontSize(layout.BubbleTitleSize), s.FontWeight(600), s.TextColor(s.RGBA(255, 255, 255, titleA)), s.SingleLine(true), s.Ellipsis("…"), s.MaxWidth(layout.BubbleW-2*layout.BubblePadX))
 			}
-			t := ui.Text(b.text.text).Style(s.FontSize(layout.BubbleTextSize), s.FontWeight(500), s.TextColor(s.RGBA(255, 255, 255, textA)))
+			var t ui.Element
+			if a != nil && b.live {
+				user := b.user
+				t = ui.Text(func() string {
+					_ = a.ov.liveRev.Get()
+					return a.cardLiveText(user)
+				})
+			} else {
+				t = ui.Text(b.text.text)
+			}
+			t.Style(s.FontSize(layout.BubbleTextSize), s.FontWeight(500), s.TextColor(s.RGBA(255, 255, 255, textA)))
 			if b.user {
 				t.Style(s.TextAlign(s.End))
 			}
@@ -410,11 +445,11 @@ func (a *app) copyBubble(copyText func(string), b cardBlock) {
 	a.ov.bubbleCopied = b.text.text
 	a.ov.bubbleSeq++
 	seq := a.ov.bubbleSeq
-	a.bumpOverlay()
+	a.publishOverlayUpdate()
 	a.later(bubbleMark, func() {
 		if a.ov.bubbleSeq == seq {
 			a.ov.bubbleCopied = ""
-			a.bumpOverlay()
+			a.publishOverlayUpdate()
 		}
 	})
 }

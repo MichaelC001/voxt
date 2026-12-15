@@ -158,3 +158,51 @@ func TestContentAlpha(t *testing.T) {
 		t.Errorf("half way %v: eases out", a)
 	}
 }
+
+func TestScrollGlidesAndRetargets(t *testing.T) {
+	t0 := time.Unix(1000, 0)
+	var s Scroll
+	s.Snap(-20)
+	if s.Moving() || s.Now() != -20 {
+		t.Fatalf("snapped: %v moving %v", s.Now(), s.Moving())
+	}
+	s.Set(-80, t0)
+	prev := -20.0
+	var moved int
+	for i := 1; i <= 25; i++ {
+		at := s.Step(t0.Add(time.Duration(i) * 16 * time.Millisecond))
+		if at > prev || at < -80 {
+			t.Fatalf("frame %d: %v after %v", i, at, prev)
+		}
+		if at != prev {
+			moved++
+		}
+		prev = at
+		if !s.Moving() {
+			break
+		}
+	}
+	if moved < 5 || s.Moving() || s.Now() != -80 {
+		t.Fatalf("settled: moved %d moving %v at %v", moved, s.Moving(), s.Now())
+	}
+
+	// Streaming retarget mid-flight preserves velocity and never overshoots.
+	t1 := t0.Add(time.Second)
+	s.Set(-120, t1)
+	mid := s.Step(t1.Add(60 * time.Millisecond))
+	v := s.vel
+	if mid >= -80 || mid <= -120 || v >= 0 {
+		t.Fatalf("mid: %v vel %v", mid, v)
+	}
+	s.Set(-170, t1.Add(60*time.Millisecond))
+	if s.vel != v || s.Now() != mid {
+		t.Errorf("retarget lost velocity: at %v vel %v", s.Now(), s.vel)
+	}
+	next := s.Step(t1.Add(76 * time.Millisecond))
+	if next >= mid || next < -170 {
+		t.Errorf("next %v after mid %v", next, mid)
+	}
+	if at := s.Step(t1.Add(2 * time.Second)); at != -170 || s.Moving() {
+		t.Errorf("gap settle: %v moving %v", at, s.Moving())
+	}
+}

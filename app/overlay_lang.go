@@ -94,6 +94,9 @@ func langMenuFrame(card mygo.Rectangle, top bool) mygo.Rectangle {
 func (a *app) toggleLangMenu() {
 	a.answer.langOpen = !a.answer.langOpen
 	a.syncLangMenu()
+	if a.ov.mode == ovAnswer {
+		a.publishOverlayUpdate()
+	}
 }
 
 // closeLangMenu closes the language menu, if it shows.
@@ -101,6 +104,9 @@ func (a *app) closeLangMenu() {
 	if a.answer.langOpen {
 		a.answer.langOpen = false
 		a.syncLangMenu()
+		if a.ov.mode == ovAnswer {
+			a.publishOverlayUpdate()
+		}
 	}
 }
 

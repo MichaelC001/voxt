@@ -4,6 +4,22 @@ All notable changes to VoxtMini. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-15
+
+### Changed
+
+- First stable release of VoxtMini, a local-first macOS voice input app for Transcribe, Translate, Rewrite, App enhancement, Dictionary, History, Apple on-device models, optional remote services, and MCP/external triggering.
+- Smoothed floating overlay animations: live dictation text now glides continuously without snapping or flickering, the answer card stays steady while streaming LLM output, and the blurred backdrop stays synchronized with window transitions.
+- Stable builds check the stable release channel by default; turn on **Beta updates** in **Settings → About** at any time to receive future beta builds.
+
+### 中文
+
+#### 变更
+
+- VoxtMini 首个正式版发布：面向 macOS 的本地优先语音输入应用，完整支持转录、翻译、转写、应用增强、词典、历史记录、Apple 端侧模型、可选远程服务及 MCP / 外部触发。
+- 优化底部浮窗与结果卡片的动效流畅度：唤醒后实时文本改为连续平滑滚动，不再跳动闪烁；流式输出 LLM 结果与卡片展开过程中界面和毛玻璃背景保持同步稳定。
+- 正式版默认仅接收正式版更新；如需抢先体验后续测试版，可在 **设置 → 关于** 中开启「Beta 更新」。
+
 ## [0.1.0-beta.17] - 2026-12-15
 
 ### Fixed

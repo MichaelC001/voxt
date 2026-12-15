@@ -596,22 +596,16 @@ func TestOverlayQuickSessions(t *testing.T) {
 }
 
 // renderOverlay draws the overlay's window as it shows now, at scale 2,
-// its texts measured by its view (as on the Mac): a first build measures
-// them and fits the face (overlayMeasure), the picture is the next.
+// with real text measurement (as on the Mac).
 func renderOverlay(t *testing.T, a *app) *image.RGBA {
 	t.Helper()
 	a.measureHook = nil
-	for range 2 {
-		w, h := a.ov.w+2*layout.Pad, a.ov.h+2*layout.Pad
-		tt := hudTester(a.overlayView, w, h)
-		tt.SetScale(2)
-		frames(tt)
-		if a.ov.w+2*layout.Pad == w && a.ov.h+2*layout.Pad == h {
-			return tt.Image()
-		}
-	}
-	t.Fatalf("the face does not settle: %d×%d", a.ov.w, a.ov.h)
-	return nil
+	a.overlayRestyle()
+	w, h := a.ov.w+2*layout.Pad, a.ov.h+2*layout.Pad
+	tt := hudTester(a.overlayView, w, h)
+	tt.SetScale(2)
+	frames(tt)
+	return tt.Image()
 }
 
 // TestOverlayInk: the face as it draws, measured from its pixels as the
