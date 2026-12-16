@@ -80,7 +80,7 @@
 - [从官网下载](https://actnow.dev/download/voxtmini)
 - [GitHub Releases](https://github.com/hehehai/VoxtMini/releases)（标签 `v0.x`；`v1.x` 是 Voxt 的版本）
 
-需要 Apple 芯片、macOS 15 及以上的 Mac；跑推荐的模型，16 GB 内存比较从容。VoxtMini 还在 beta 阶段：见 [CHANGELOG.md](CHANGELOG.md)。
+需要 Apple 芯片、macOS 15 及以上的 Mac；跑推荐的模型，16 GB 内存比较从容。更新说明见 [CHANGELOG.md](CHANGELOG.md)。
 
 **默认快捷键**：单按右 Option 转录，右 Option + Shift 翻译，Control + 右 Option 转写。
 
@@ -110,7 +110,7 @@ Apache 2.0，见 [LICENSE](LICENSE) 和 [NOTICE](NOTICE)。
 [macos-version-link]: https://github.com/hehehai/VoxtMini/releases
 [license-link]: ./LICENSE
 [release-date-link]: https://github.com/hehehai/VoxtMini/releases
-[github-release-shield]: https://img.shields.io/github/v/release/hehehai/VoxtMini?include_prereleases&filter=v0.*&label=release&labelColor=000000&color=3fb950&style=flat-square&logo=github&logoColor=white
+[github-release-shield]: https://img.shields.io/github/v/release/hehehai/VoxtMini?filter=v0.*&label=release&labelColor=000000&color=3fb950&style=flat-square&logo=github&logoColor=white
 [macos-version-shield]: https://img.shields.io/badge/macOS-15.0%2B-58a6ff?style=flat-square&labelColor=000000&logo=apple&logoColor=white
 [license-shield]: https://img.shields.io/badge/License-Apache%202.0-58a6ff.svg?style=flat-square&labelColor=000000&logo=apache&logoColor=white
-[release-date-shield]: https://img.shields.io/github/release-date-pre/hehehai/VoxtMini?style=flat-square&labelColor=000000&color=58a6ff&logo=github&logoColor=white
+[release-date-shield]: https://img.shields.io/github/release-date/hehehai/VoxtMini?style=flat-square&labelColor=000000&color=58a6ff&logo=github&logoColor=white

@@ -80,7 +80,7 @@ Details: [How VoxtMini works](docs/how-it-works.md).
 - [Download from the official website](https://actnow.dev/download/voxtmini)
 - [GitHub Releases](https://github.com/hehehai/VoxtMini/releases) (tags `v0.x`; the `v1.x` ones are Voxt's)
 
-Needs a Mac with Apple silicon and macOS 15 or later; 16 GB of memory is comfortable for the recommended models. VoxtMini is in beta: see [CHANGELOG.md](CHANGELOG.md).
+Needs a Mac with Apple silicon and macOS 15 or later; 16 GB of memory is comfortable for the recommended models. See [CHANGELOG.md](CHANGELOG.md) for release notes.
 
 **Default shortcuts**: tap right Option to transcribe, right Option + Shift to translate, Control + right Option to rewrite.
 
@@ -110,7 +110,7 @@ Apache 2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
 [macos-version-link]: https://github.com/hehehai/VoxtMini/releases
 [license-link]: ./LICENSE
 [release-date-link]: https://github.com/hehehai/VoxtMini/releases
-[github-release-shield]: https://img.shields.io/github/v/release/hehehai/VoxtMini?include_prereleases&filter=v0.*&label=release&labelColor=000000&color=3fb950&style=flat-square&logo=github&logoColor=white
+[github-release-shield]: https://img.shields.io/github/v/release/hehehai/VoxtMini?filter=v0.*&label=release&labelColor=000000&color=3fb950&style=flat-square&logo=github&logoColor=white
 [macos-version-shield]: https://img.shields.io/badge/macOS-15.0%2B-58a6ff?style=flat-square&labelColor=000000&logo=apple&logoColor=white
 [license-shield]: https://img.shields.io/badge/License-Apache%202.0-58a6ff.svg?style=flat-square&labelColor=000000&logo=apache&logoColor=white
-[release-date-shield]: https://img.shields.io/github/release-date-pre/hehehai/VoxtMini?style=flat-square&labelColor=000000&color=58a6ff&logo=github&logoColor=white
+[release-date-shield]: https://img.shields.io/github/release-date/hehehai/VoxtMini?style=flat-square&labelColor=000000&color=58a6ff&logo=github&logoColor=white
