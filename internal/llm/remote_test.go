@@ -528,7 +528,7 @@ func TestPresets(t *testing.T) {
 			if err != nil || u.Host == "" {
 				t.Errorf("%s: baseURL %q", p.ID, p.BaseURL)
 			}
-			// Only the servers on this Mac (Ollama, LM Studio, oMLX) are
+			// Only the servers on this Mac (Ollama, LM Studio, Rapid-MLX, oMLX) are
 			// plain http, on the loopback.
 			if (u.Scheme != "https") != p.Local || p.Local && !privnet.IsLoopback(u.Hostname()) {
 				t.Errorf("%s: %q, local %v", p.ID, p.BaseURL, p.Local)
@@ -546,8 +546,8 @@ func TestPresets(t *testing.T) {
 			t.Errorf("missing preset %s", id)
 		}
 	}
-	// Voxt's servers on this Mac.
-	for _, id := range []string{"ollama", "lmstudio", "omlx"} {
+	// Local servers on this Mac.
+	for _, id := range []string{"ollama", "lmstudio", "rapid-mlx", "omlx"} {
 		if !seen[id] {
 			t.Errorf("missing local server preset %s", id)
 		}

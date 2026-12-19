@@ -25,7 +25,7 @@ What runs on your Mac, which models VoxtMini uses, what goes online and where yo
 - **Language models**: Qwen3.5 4B (balanced, recommended) and 2B (fast), Hy-MT2 for translation, more MLX models marked experimental (Gemma 4, Ministral 3, LFM2 and others), in `voxtmini-llm`, a Swift process of VoxtMini's own (MLX, llama.cpp for GGUF); **Apple Intelligence** on macOS 26.
 - Models download from Hugging Face (or a mirror) when you ask, each file checked against a pinned SHA-256, into the model library shared with the other ActNow apps. A model stops after a few minutes unused, sooner under memory pressure (Models → Advanced changes it).
 
-**Remote** (set up on the Models page, chosen per feature): OpenAI, Doubao, Alibaba Cloud, Gemini Live, StepFun, Z.ai, Xiaomi MiMo for speech; Anthropic, OpenAI (also the Responses API, with web search for Rewrite), Gemini, DeepSeek, OpenRouter and others, or Ollama / LM Studio / oMLX on your Mac, for language. API keys can be shared with the other ActNow apps.
+**Remote** (set up on the Models page, chosen per feature): OpenAI, Doubao, Alibaba Cloud, Gemini Live, StepFun, Z.ai, Xiaomi MiMo for speech; Anthropic, OpenAI (also the Responses API, with web search for Rewrite), Gemini, DeepSeek, OpenRouter and others, or Ollama / LM Studio / Rapid-MLX / oMLX on your Mac, for language. API keys can be shared with the other ActNow apps.
 
 More: [models-page.md](models-page.md), [remote-models.md](remote-models.md), [apple-models.md](apple-models.md), [llm-models.md](llm-models.md).
 
@@ -78,7 +78,7 @@ VoxtMini started as a copy of [Auralink](https://github.com/hehehai/Auralink), t
 - **语言模型**：Qwen3.5 4B（均衡，推荐）和 2B（快速）、翻译专用的 Hy-MT2，以及标为实验性的更多 MLX 模型（Gemma 4、Ministral 3、LFM2 等），跑在 VoxtMini 自己的 Swift 进程 `voxtmini-llm` 里（MLX，GGUF 用 llama.cpp）；macOS 26 上还有 **Apple 智能**。
 - 模型在你需要时从 Hugging Face（或镜像）下载，每个文件都按固定的 SHA-256 校验，放在与其他 ActNow app 共用的模型库里。模型闲置几分钟后停止，内存紧张时更早（在 模型 → 高级 里可以改）。
 
-**远程**（在模型页设置，按功能选择）：语音识别有 OpenAI、豆包、阿里云百炼、Gemini Live、阶跃星辰、智谱、小米 MiMo；语言模型有 Anthropic、OpenAI（也可用 Responses API，转写时可联网搜索）、Gemini、DeepSeek、OpenRouter 等，或者本机的 Ollama / LM Studio / oMLX。API 密钥可以与其他 ActNow app 共用。
+**远程**（在模型页设置，按功能选择）：语音识别有 OpenAI、豆包、阿里云百炼、Gemini Live、阶跃星辰、智谱、小米 MiMo；语言模型有 Anthropic、OpenAI（也可用 Responses API，转写时可联网搜索）、Gemini、DeepSeek、OpenRouter 等，或者本机的 Ollama / LM Studio / Rapid-MLX / oMLX。API 密钥可以与其他 ActNow app 共用。
 
 ### 系统要求
 

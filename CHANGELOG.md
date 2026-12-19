@@ -4,6 +4,16 @@ All notable changes to VoxtMini. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Added
+
+- Added [Rapid-MLX](https://github.com/raullenchai/Rapid-MLX) (`rapid-mlx`, `http://127.0.0.1:8000/v1`, key optional) as a local OpenAI-compatible language server preset in **Models → Remote services** (#171).
+
+### 中文
+
+#### 新增
+
+- 在 **模型 → 远程服务** 中新增本机 OpenAI 兼容语言模型预设 [Rapid-MLX](https://github.com/raullenchai/Rapid-MLX)（`rapid-mlx`，`http://127.0.0.1:8000/v1`，免密钥）（#171）。
+
 ## [0.1.0] - 2026-12-15
 
 ### Changed

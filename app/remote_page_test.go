@@ -82,7 +82,7 @@ func TestRemotePage(t *testing.T) {
 	a.mdTab = 1
 	a.bump()
 	frames(tt)
-	for _, s := range []string{"DeepSeek", "Anthropic", "Ollama", "LM Studio", "oMLX", "Custom (OpenAI-compatible)"} {
+	for _, s := range []string{"DeepSeek", "Anthropic", "Ollama", "LM Studio", "Rapid-MLX", "oMLX", "Custom (OpenAI-compatible)"} {
 		if !has(tt, s) {
 			t.Errorf("no %q in %q", s, firstTexts(tt))
 		}

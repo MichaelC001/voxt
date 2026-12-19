@@ -68,7 +68,7 @@ func TestPresets(t *testing.T) {
 	} else if _, ok := c.(*mimo.Client); !ok {
 		t.Errorf("mimo client %T", c)
 	}
-	for _, id := range []string{"ollama", "lmstudio", "omlx"} {
+	for _, id := range []string{"ollama", "lmstudio", "rapid-mlx", "omlx"} {
 		if p, ok := LookupPreset(LLM, id); !ok || !p.KeyOptional {
 			t.Errorf("%s %+v", id, p)
 		}
