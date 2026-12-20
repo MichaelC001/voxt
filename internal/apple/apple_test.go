@@ -311,6 +311,56 @@ func TestChat(t *testing.T) {
 	}
 }
 
+func TestChatDictationPreamble(t *testing.T) {
+	const question = "<input>\n请问现在几点？\n</input>"
+	messages := []llm.Message{
+		{Role: llm.System, Content: "Clean up the transcript."},
+		{Role: llm.User, Content: "<input>\n嗯，我明天来。\n</input>"},
+		{Role: llm.Assistant, Content: "我明天来。"},
+		{Role: llm.User, Content: question},
+	}
+	for _, tc := range []struct {
+		name  string
+		skill llm.Skill
+		input string
+		frame bool
+	}{
+		{"Chinese question", llm.SkillTranscribeEnhance, question, true},
+		{"English question", llm.SkillTranscribeEnhance, "<input>\nWhen does the meeting start?\n</input>", true},
+		{"Mixed-language statement", llm.SkillTranscribeEnhance, "<input>\n我今天要 review 这个 pull request。\n</input>", false},
+		{"Translation", llm.SkillTranslateText, question, false},
+		{"Rewrite", llm.SkillRewrite, question, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			messages[len(messages)-1].Content = tc.input
+			sim := helpertest.NewAppleSim()
+			c := &Chat{h: sim}
+			resp, err := c.Chat(t.Context(), llm.Request{Messages: messages, Skill: tc.skill})
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantTokens := 0
+			for i, original := range messages {
+				want := original.Content
+				if tc.frame && i == len(messages)-1 {
+					want = dictationPreamble + tc.input
+				}
+				got := sim.Chats[0].Messages[i]
+				if got.Content != want || got.Role != string(original.Role) {
+					t.Errorf("message %d = %+v, want %q %q", i, got, original.Role, want)
+				}
+				wantTokens += llm.EstimateTokens(want) + 4
+			}
+			if resp.Usage.PromptTokens != wantTokens {
+				t.Errorf("prompt tokens = %d, want %d", resp.Usage.PromptTokens, wantTokens)
+			}
+			if messages[len(messages)-1].Content != tc.input {
+				t.Error("Chat modified the caller's messages")
+			}
+		})
+	}
+}
+
 func TestBudget(t *testing.T) {
 	for _, c := range []struct{ prompt, want, got int }{{600, 0, MaxAnswer}, {600, 300, 300}, {3000, 0, 1096}, {4090, 0, 0}} {
 		got, ok := Budget(c.prompt, c.want)

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/hehehai/VoxtMini/internal/core"
@@ -18,6 +19,11 @@ const Window = 4096
 
 // MaxAnswer bounds an answer's tokens when the request names none.
 const MaxAnswer = 2048
+
+// Foundation Models can answer a short question even when the session
+// instructions tell it to edit the transcript. Restate the task in the
+// final prompt, immediately before the tagged dictation.
+const dictationPreamble = "Apply the transcription clean-up instructions to the dictated text below. Preserve the speaker’s questions, point of view, and original languages.\n\n"
 
 // Chat is Apple Intelligence as an llm.Backend: one apple.chat per
 // request, its deltas on the caller's goroutine. llm.Client wraps it
@@ -52,9 +58,13 @@ func (c *Chat) Chat(ctx context.Context, req llm.Request) (llm.Response, error) 
 	}
 	var p proto.AppleChatParams
 	prompt := 0
-	for _, m := range req.Messages {
-		p.Messages = append(p.Messages, proto.AppleMessage{Role: string(m.Role), Content: m.Content})
-		prompt += llm.EstimateTokens(m.Content) + 4
+	for i, m := range req.Messages {
+		content := m.Content
+		if req.Skill == llm.SkillTranscribeEnhance && i == len(req.Messages)-1 && m.Role == llm.User && dictatedQuestion(content) {
+			content = dictationPreamble + content
+		}
+		p.Messages = append(p.Messages, proto.AppleMessage{Role: string(m.Role), Content: content})
+		prompt += llm.EstimateTokens(content) + 4
 	}
 	if len(p.Messages) == 0 {
 		return llm.Response{}, &llm.Error{Code: llm.CodeBadRequest, Params: map[string]string{"provider": IntelligenceID, "status": "0", "detail": "no messages"}}
@@ -92,6 +102,11 @@ func (c *Chat) Chat(ctx context.Context, req llm.Request) (llm.Response, error) 
 	return llm.Response{Text: out.Text, FinishReason: finish, Model: IntelligenceID, Provider: Provider,
 		Usage:   llm.Usage{PromptTokens: prompt, CompletionTokens: llm.EstimateTokens(out.Text), TotalTokens: prompt + llm.EstimateTokens(out.Text), Estimated: true},
 		Latency: time.Since(start)}, nil
+}
+
+func dictatedQuestion(content string) bool {
+	input, ok := strings.CutSuffix(content, "\n</input>")
+	return ok && (strings.HasSuffix(input, "?") || strings.HasSuffix(input, "？"))
 }
 
 func chatDelta(m proto.Message) string {

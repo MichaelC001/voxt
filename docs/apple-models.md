@@ -23,6 +23,8 @@ VoxtMini keeps: the availability reasons and their words, the locale mapping, th
 - **Plain text, streamed** for Apple Intelligence: compose's prompts are the same for every language model; `streamResponse` gives the live draft (Translate's and Rewrite's card); `llm.Client` cleans up and repairs JSON as for the others. No `@Generable` wrapper (it would need a struct per task and gives no stream of the text).
 - **macOS 26's SpeechAnalyzer** where it knows the language (its long-form model is the better one), the old recogniser otherwise; Voxt used only the old one.
 
+When the Transcribe input ends in a question mark, the Go backend repeats the clean-up instruction in the final user message immediately before the tagged dictation. This helps Foundation Models keep a spoken question as dictated text. Translate and Rewrite send their composed messages directly.
+
 ## Where each runs: the helper
 
 Both run in **voxtmini-helper**, behind new `apple.*` methods (helper protocol 1, [helper-protocol.md](helper-protocol.md)). Go keeps the policy (which locale, which hints, token budget, temperature, when to give up).
