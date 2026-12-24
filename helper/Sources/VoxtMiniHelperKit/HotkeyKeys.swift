@@ -76,7 +76,7 @@ public enum ModFamily: String, CaseIterable, Codable, CodingKeyRepresentable, Se
         }
     }
 
-    /// The family's CGEventFlags bit (none for fn: key bindings ignore it).
+    /// The family's CGEventFlags bit (none for fn: CompiledBinding.fnFlag).
     var flag: UInt64 {
         switch self {
         case .fn: 0

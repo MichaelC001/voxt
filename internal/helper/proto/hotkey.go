@@ -72,8 +72,10 @@ type HotkeyConfigureParams struct {
 	DoubleTapMS float64 `json:"doubleTapMs,omitempty"`
 	LongPressMS float64 `json:"longPressMs,omitempty"`
 	TapMaxMS    float64 `json:"tapMaxMs,omitempty"`
-	// SwallowFn swallows fn's own events (and the 🌐 key's that follow)
-	// while an fn chord is bound, so the 🌐 action does not run.
+	// SwallowFn keeps the 🌐 action from running on a bound fn shortcut.
+	// While fn alone is bound, fn's own events and the 🌐 key's that follow
+	// are swallowed; with fn only in chords (fn+⇧), fn passes and only the
+	// 🌐 events after such a chord are swallowed: fn alone stays macOS's.
 	SwallowFn bool `json:"swallowFn,omitempty"`
 	// Active: a session records. A tap fires at once (no wait for a
 	// double tap), and Escape is reported and swallowed.

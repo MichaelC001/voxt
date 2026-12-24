@@ -25,8 +25,8 @@ public struct Binding: Codable, Equatable, Sendable {
     public var mouseButton: Int?
     public var behavior: Behavior
     /// Swallow the key's (or button's) events when it matches (key and
-    /// mouse bindings only; the default is true). Modifier-only chords are never swallowed except fn
-    /// with Config.swallowFn.
+    /// mouse bindings only; the default is true). Modifier-only chords are
+    /// never swallowed except fn alone, with Config.swallowFn.
     public var swallow: Bool?
 
     public init(id: String, modifiers: [ModFamily: SideRule], key: UInt16? = nil, mouseButton: Int? = nil, behavior: Behavior, swallow: Bool? = nil) {
@@ -60,8 +60,11 @@ public struct HotkeyConfig: Codable, Equatable, Sendable {
     public var longPressMs: Double
     /// A modifier-only press held longer than this is no tap.
     public var tapMaxMs: Double
-    /// Swallow fn's own flagsChanged events while an fn chord is bound, so
-    /// the 🌐 key's system action (emoji, input source) does not run.
+    /// Keep the 🌐 key's system action (emoji, input source) from running on
+    /// a bound fn shortcut. With fn alone bound, fn's own flagsChanged and
+    /// the 🌐 events are always swallowed; with only fn+⇧ and the like
+    /// bound, fn passes and just the 🌐 events after such a chord are
+    /// swallowed, so fn alone keeps its system action.
     public var swallowFn: Bool
     /// While a session records, a tap fires at once (no wait for a double
     /// tap) and Escape is reported (and swallowed).

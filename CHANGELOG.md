@@ -11,6 +11,8 @@ All notable changes to VoxtMini. The format follows [Keep a Changelog](https://k
 ### Fixed
 
 - Apple Intelligence is now explicitly reminded to clean up dictated questions and keep the original languages when using Transcribe.
+- With shortcuts such as fn ⇧ or fn ⌃, pressing fn alone switches the input source again. VoxtMini takes fn over only when fn alone is a shortcut.
+- A shortcut of fn and a key, such as fn Space, no longer fires on the key alone or keeps it from typing.
 
 ### 中文
 
@@ -21,6 +23,8 @@ All notable changes to VoxtMini. The format follows [Keep a Changelog](https://k
 #### 修复
 
 - 使用 Apple 智能整理转录时，提醒模型保留听写中的问句和原有语言。
+- 使用 fn ⇧、fn ⌃ 等组合快捷键时，单按 fn 可以照常切换输入法；只有把单按 fn 设为快捷键时，VoxtMini 才会接管 fn。
+- fn 加普通键的快捷键（如 fn 空格）不再被单按该键触发，也不会再妨碍该键正常输入。
 
 ## [0.1.0] - 2026-12-15
 

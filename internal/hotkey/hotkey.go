@@ -388,7 +388,7 @@ func Build(f settings.Features, enabled []string) Plan {
 }
 
 // UsesFn reports whether a binding of the plan holds fn (the helper then
-// swallows fn's own events, so the 🌐 key's action does not run).
+// keeps the 🌐 key's action from running on it: proto's SwallowFn).
 func (p Plan) UsesFn() bool {
 	for _, b := range p.Bindings {
 		if _, ok := b.Modifiers[proto.ModFn]; ok {

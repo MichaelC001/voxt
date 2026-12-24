@@ -164,8 +164,9 @@ final class HotkeyDifferentialTests: XCTestCase {
             }
             XCTAssertEqual(CompiledBinding(b).matches(chord), want, "\(mods) \(set)")
             XCTAssertEqual(ModKeys(set), chord)
-            let flags = UInt64(rng.int(1 << 6)) << 16 | 0x100
-            XCTAssertEqual(CompiledBinding(b).matches(flags: flags), b.matches(families: RawFlags.families(flags)), "\(mods) \(flags)")
+            let flags = UInt64(rng.int(1 << 8)) << 16 | 0x100 // up to secondaryFn, bit 23
+            let fnRight = mods[.fn] == nil || flags & RawFlags.secondaryFn != 0
+            XCTAssertEqual(CompiledBinding(b).matches(flags: flags), b.matches(families: RawFlags.families(flags)) && fnRight, "\(mods) \(flags)")
         }
     }
 
