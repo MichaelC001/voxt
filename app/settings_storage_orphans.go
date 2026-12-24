@@ -102,7 +102,7 @@ func (a *app) orphanRow(r *storageReport) {
 	})
 	ui.Text(uitext.HumanBytes(orphanBytes(r.orphans))).Style(s.TextColor(s.Palette.TextMuted), s.TextAlign(s.End))
 	ui.Row().Key("st-orphans-act").Children(func() {
-		ui.Button(i18n.T("Clean up")).Key("st-orphans-clean").Disabled(a.cleaning).OnClick(func() {
+		uiButton(i18n.T("Clean up")).Key("st-orphans-clean").Disabled(a.cleaning).OnClick(func() {
 			a.openOrphans()
 		})
 	})
@@ -139,7 +139,7 @@ func (a *app) orphanDialog() {
 		}
 	}, func() {
 		ui.Spacer()
-		ui.Button(i18n.T("Cancel")).Key("st-orphans-cancel").AutoFocus().OnClick(a.dismissDialog(&a.orphanOpen))
+		uiButton(i18n.T("Cancel")).Key("st-orphans-cancel").AutoFocus().OnClick(a.dismissDialog(&a.orphanOpen))
 		label := i18n.T("Delete")
 		if len(refs) > 0 {
 			label = i18n.T("Delete (%s)", uitext.HumanBytes(bytes))

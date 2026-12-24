@@ -225,7 +225,7 @@ func (a *app) modelSettingsDialog() {
 				vSig := ui.NewSignal(f.vals[knob])
 				ui.Column().Style(style.Grow(1), style.Basis(px(t, 200))).Children(func() { // two by two
 					fieldInfo(knobLabel(knob), knobInfo(fl), func() {
-						ui.TextInput(vSig).Placeholder(i18n.T("Automatic")).OnChange(func() {
+						uiTextInput(vSig).Placeholder(i18n.T("Automatic")).OnChange(func() {
 							f.vals[knob] = vSig.Get()
 							p, bad := f.parse(a.prefs.Models.ParamsOf(id), fields)
 							f.bad.Set(bad)

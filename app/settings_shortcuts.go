@@ -151,7 +151,7 @@ func (a *app) presetRow(key string) {
 	help := i18n.T("Replaces the three features' shortcuts. Mouse middle: click to transcribe, double-click to rewrite.")
 	settingRow(key, i18n.T("Preset"), help, func() {
 		sig := bindSig(a, &a.presetSel)
-		ui.Select(sig, opts).Key(key + "-sel").Label(i18n.T("Shortcut preset")).Style(style.Width(px(t, 200))).OnChange(func() {
+		uiSelect(sig, opts).Key(key + "-sel").Label(i18n.T("Shortcut preset")).Style(style.Width(px(t, 200))).OnChange(func() {
 			a.presetSel = sig.Peek()
 			if i := slices.Index(opts, a.presetSel); i >= 0 {
 				a.choosePreset(ids[i])
@@ -186,7 +186,7 @@ func (a *app) shortcutNotice(p string) {
 		notice(p+"-no-tap", noticeWarn,
 			i18n.T("Without Accessibility, only plain key combos work."),
 			i18n.T("fn, a single modifier, mouse buttons, double taps and long presses need Accessibility; ⌃⌥⇧⌘ with a key works without it."), func() {
-				ui.Button(i18n.T("Open Permissions")).Key(p + "-open-perms").OnClick(func() {
+				uiButton(i18n.T("Open Permissions")).Key(p + "-open-perms").OnClick(func() {
 					a.navigate("/settings/permissions")
 				})
 			}, nil)

@@ -40,7 +40,7 @@ func (a *app) mcpConnectAgentsCard() {
 				if cl.Configured {
 					addLabel = i18n.T("Update")
 				}
-				ui.Button(addLabel).Key("integ-mcp-add-" + cl.ID).Style(style.NoShrink(true)).OnClick(func() {
+				uiButton(addLabel).Key("integ-mcp-add-" + cl.ID).Style(style.NoShrink(true)).OnClick(func() {
 					a.openMCPConfigPreview(cl.ID, cl.Name, cmd)
 				})
 				a.integrationCopy("integ-mcp-copy-"+cl.ID, i18n.T("Copy"), mcpConfigSnippet(cl.ID, cmd))
@@ -90,7 +90,7 @@ func (a *app) mcpSkillRow() {
 				i18n.T("Installs SKILL.md so agents know how to use VoxtMini's tools cleanly."))
 			truncText(status).Style(style.FontSize(px(t, fsMicro)), style.TextColor(statusCol))
 		})
-		ui.Button(btnLabel).Key("integ-mcp-skill-install").Style(style.NoShrink(true)).OnClick(func() {
+		uiButton(btnLabel).Key("integ-mcp-skill-install").Style(style.NoShrink(true)).OnClick(func() {
 			a.installMCPSkills(targets)
 		})
 	})
@@ -121,7 +121,7 @@ func (a *app) mcpPreviewDialog() {
 			})
 	}, func() {
 		ui.Spacer()
-		ui.Button(i18n.T("Cancel")).Key("integ-mcp-prev-cancel").OnClick(func() {
+		uiButton(i18n.T("Cancel")).Key("integ-mcp-prev-cancel").OnClick(func() {
 			a.mcpPrevOpen = false
 		})
 		if a.mcpPrevErr == "" && a.mcpPrev.Changes {

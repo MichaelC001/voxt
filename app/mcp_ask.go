@@ -133,7 +133,7 @@ func (a *app) mcpAskDialog() {
 			mcpDetailRow(i18n.T("Team ID"), team)
 		}, func() {
 			ui.Spacer()
-			ui.Button(i18n.T("Deny")).Key("mcp-ask-deny").OnClick(func() {
+			uiButton(i18n.T("Deny")).Key("mcp-ask-deny").OnClick(func() {
 				a.answerMCPAsk(ask, mcp.Deny)
 			})
 			primaryButton(i18n.T("Always allow")).Key("mcp-ask-allow").OnClick(func() {
@@ -153,15 +153,15 @@ func (a *app) mcpAskDialog() {
 		}
 		mcpDetailRow(i18n.T("Agent"), cl.Display())
 	}, func() {
-		ui.Button(i18n.T("Deny")).Key("mcp-ask-deny").OnClick(func() {
+		uiButton(i18n.T("Deny")).Key("mcp-ask-deny").OnClick(func() {
 			a.answerMCPAsk(ask, mcp.Deny)
 		})
 		ui.Spacer()
 		if !ask.q.EveryTime {
-			ui.Button(i18n.T("Allow 1 min")).Key("mcp-ask-min").OnClick(func() {
+			uiButton(i18n.T("Allow 1 min")).Key("mcp-ask-min").OnClick(func() {
 				a.answerMCPAsk(ask, mcp.AllowMinute)
 			})
-			ui.Button(i18n.T("Always allow")).Key("mcp-ask-always").OnClick(func() {
+			uiButton(i18n.T("Always allow")).Key("mcp-ask-always").OnClick(func() {
 				a.answerMCPAsk(ask, mcp.AllowAlways)
 			})
 		}

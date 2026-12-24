@@ -237,7 +237,7 @@ func (a *app) shortcutPromptDialog() {
 		ui.Row().Style(style.Gap(px(t, sp2)), style.Justify(style.End)).Children(func() {
 			ghostButton(i18n.T("Ignore")).Key("sc-prompt-ignore").OnClick(a.answerPrompt)
 			if link != "" {
-				ui.Button(i18n.T("Open %s settings", other)).Key("sc-prompt-other").OnClick(func() {
+				uiButton(i18n.T("Open %s settings", other)).Key("sc-prompt-other").OnClick(func() {
 					a.answerPrompt()
 					a.openLink(link)
 				})

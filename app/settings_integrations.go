@@ -111,7 +111,7 @@ func integrationLabel(name, status string, color style.Color) {
 }
 
 func (a *app) integrationCopy(key, label, value string) {
-	ui.Button(label).Key(key).Style(style.NoShrink(true)).OnClick(func() {
+	uiButton(label).Key(key).Style(style.NoShrink(true)).OnClick(func() {
 		ui.Current().WriteClipboard(value)
 		a.toast(i18n.T("Copied"))
 	})

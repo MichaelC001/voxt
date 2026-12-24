@@ -5,7 +5,6 @@ package main
 // one: icons only while the window is narrow, shell_nav.go) and motion.
 
 import (
-	"github.com/egoist/mygo/ui"
 	"github.com/hehehai/VoxtMini/internal/i18n"
 	"github.com/hehehai/VoxtMini/internal/settings"
 )
@@ -31,7 +30,7 @@ func (a *app) sidebarRow() {
 	f := &a.settingsForm
 	settingRow("sidebar-style", i18n.T("Sidebar"), i18n.T("Automatic: icons only while the window is narrow."), func() {
 		sig := bindSig(a, &f.sidebar)
-		ui.Segmented(sig, sidebarLabels()...).Key("sidebar-seg").Label(i18n.T("Sidebar")).OnChange(func() {
+		uiSegmented(sig, sidebarLabels()...).Key("sidebar-seg").Label(i18n.T("Sidebar")).OnChange(func() {
 			f.sidebar = sig.Peek()
 			if f.sidebar == 0 {
 				a.updateSettings(func(s *settings.Settings) { s.Appearance.Rail, s.Appearance.RailChosen = false, false })

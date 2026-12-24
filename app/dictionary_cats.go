@@ -115,7 +115,7 @@ func (a *app) categoryDialogs() {
 			}
 		}, func() {
 			ui.Spacer()
-			ui.Button(i18n.T("Cancel")).Key("cat-del-cancel").AutoFocus().OnClick(func() { open.Set(false) })
+			uiButton(i18n.T("Cancel")).Key("cat-del-cancel").AutoFocus().OnClick(func() { open.Set(false) })
 			recordButton(i18n.T("Delete")).Key("cat-del-ok").OnClick(func() {
 				open.Set(false)
 				a.deleteCategory(*cat)

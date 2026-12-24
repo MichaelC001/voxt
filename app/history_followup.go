@@ -263,7 +263,7 @@ func (a *app) followUpSection(e store.Entry) {
 			submit := func() {
 				a.askFollowUp(e)
 			}
-			ui.TextInput(inSig).Placeholder(i18n.T("Ask about this entry")).OnSubmit(submit).OnChange(func() {
+			uiTextInput(inSig).Placeholder(i18n.T("Ask about this entry")).OnSubmit(submit).OnChange(func() {
 				f.input = inSig.Peek()
 			}).Key("hist-ask-in").Label(i18n.T("Follow-up question")).
 				Disabled(f.asking != "" || !f.loaded).Style(style.Grow(1), style.MinWidth(0))

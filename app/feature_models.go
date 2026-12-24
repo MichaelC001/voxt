@@ -36,7 +36,7 @@ func (a *app) featureModels(feature string) {
 			return
 		}
 		opened = true
-		ui.Button(i18n.T("Open Models")).Key(p + "-open-models").OnClick(func() {
+		uiButton(i18n.T("Open Models")).Key(p + "-open-models").OnClick(func() {
 			a.navigate(modelsPath)
 		})
 	}
@@ -74,7 +74,7 @@ func (a *app) featureModels(feature string) {
 		}
 		settingRow(key, title, "", func() {
 			sig := bindSig(a, selected)
-			ui.Select(sig, opts).Key(key+"-sel").Label(label).
+			uiSelect(sig, opts).Key(key+"-sel").Label(label).
 				Style(style.Width(px(t, 260)), style.Shrink(1), style.MinWidth(px(t, 160))).
 				Disabled(len(all) == 0 || !enabled).OnChange(func() {
 				*selected = sig.Get()

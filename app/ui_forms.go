@@ -13,19 +13,19 @@ import (
 // formInput writes edits through to a draft without waiting for a bump.
 func (a *app) formInput(field *string) *ui.TextInputElement {
 	sig := bindSig(a, field)
-	return ui.TextInput(sig).OnChange(func() {
+	return uiTextInput(sig).OnChange(func() {
 		*field = sig.Get()
 	})
 }
 
-// segmentedFit is ui.Segmented as wide as its segments, for a form's
+// segmentedFit is uiSegmented as wide as its segments, for a form's
 // column: there a plain Segmented stretches across, its segments keeping
 // their width and leaving the rest of the track empty.
 func segmentedFit(selected *ui.Signal[int], labels ...string) ui.Element {
-	return ui.Segmented(selected, labels...).Style(style.AlignSelf(style.Start))
+	return uiSegmented(selected, labels...).Style(style.AlignSelf(style.Start))
 }
 
-// segmentedSome is ui.Segmented (as wide as its segments, as
+// segmentedSome is uiSegmented (as wide as its segments, as
 // segmentedFit) whose segments may be off: off[i] true greys segment i
 // out, and tips[i] ("" for none) says why, as its tooltip.
 func segmentedSome(selected *ui.Signal[int], labels []string, off []bool, tips []string) ui.Element {
@@ -36,9 +36,9 @@ func segmentedSome(selected *ui.Signal[int], labels []string, off []bool, tips [
 		style.AlignSelf(style.Start),
 		style.NoShrink(true),
 		style.Align(style.Stretch),
-		style.Padding(t.Space(0.5)),
-		style.Gap(t.Space(0.5)),
-		style.Radius(t.Radius),
+		style.Padding(px(t, 2)),
+		style.Gap(px(t, 2)),
+		style.Radius(px(t, radiusControl)),
 		style.Background(style.Palette.Surface),
 		style.BorderWidth(1),
 		style.BorderColor(style.Palette.Border),
@@ -49,7 +49,7 @@ func segmentedSome(selected *ui.Signal[int], labels []string, off []bool, tips [
 			dis := idx < len(off) && off[idx]
 			seg := parts.Segment().Style(
 				style.Padding(t.Space(1), t.Space(3)),
-				style.Radius(nestedRadius(t.Radius, t.Space(0.5))),
+				style.Radius(px(t, nestedRadius(radiusControl, 2))),
 				style.Align(style.Center),
 				style.Justify(style.Center),
 			).Label(label)

@@ -10,39 +10,43 @@ package main
 import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
-	// Radii, DIPs at 100 % (scale them with px): one scale by a surface's
-	// size and level, rounder the larger and higher it is (docs/architecture.md,
-	// "Corner radii").
-	//
-	//   - radiusChip: chips, keycaps, small buttons inside a row (≤ 22 high).
-	//   - radiusControl: buttons, inputs, list rows, a menu's or a list's rows.
-	//   - radiusPopover: what pops up over a page: menus, a select's list,
-	//     popovers, toasts (MyGo's popups take it as Theme.PopupRadius: a
-	//     select's list, popovers and popover menus; its toasts keep their own).
-	//   - radiusCard: cards on a page.
-	//   - radiusDialog: dialogs (dialogFrame, modal: confirmations, the
-	//     remote service dialog…), the command palette.
-	//   - radiusSheet: the large dialogs over the whole window: Settings and
-	//     the onboarding.
-	//   - radiusPill: pills and circles (MyGo fits a radius to half the
-	//     shorter side).
-	//
-	// Nested surfaces keep their corners concentric: an element whose corner
-	// sits inset DIPs inside a rounded one is rounded nestedRadius(outer,
-	// inset), the outer radius less the inset; so a popover's rows, sp1 in,
-	// are radiusControl. A popover whose content sits further in is rounder
-	// for the same reason: the sound picker's rows sit sp2 in (radiusDialog),
-	// the notification cards (radiusCard) sp2 in theirs (radiusSheet). Views use these
-	// constants, nestedRadius or radiusPill, never a literal; the overlay's
-	// face is the exception, rounded as its settings say (Overlay.Radius).
 )
 
+// Radii, DIPs at 100 % (scale them with px): one scale by a surface's
+// size and level, rounder the larger and higher it is (AudioSmith's scale;
+// docs/architecture.md, "Corner radii").
+//
+//   - radiusChip: tags, chips, keycaps, compact inline buttons, tooltips
+//     (MyGo's tooltips take it as Theme.TooltipRadius).
+//   - radiusControl: buttons, inputs, textareas, selects, segmented/tabs,
+//     search fields, list rows, banners, filter chips (Theme.Radius; the
+//     controls that hardcode Radius(6) go through ui_controls.go).
+//   - radiusPopover: menus, popovers, select popups, toasts (MyGo takes it
+//     as Theme.PopupRadius and Theme.ToastRadius).
+//   - radiusCard: cards, fillCards, remote cards, onboarding card, notice
+//     cards.
+//   - radiusDialog: dialogs (dialogFrame, modal: confirmations, the remote
+//     service dialog…), the command palette, sound picker popover, storage
+//     dialog (Theme.DialogRadius).
+//   - radiusSheet: the large dialogs over the whole window: Settings and
+//     onboarding sheets.
+//   - radiusPill: pills and circles (MyGo fits a radius to half the
+//     shorter side).
+//
+// Nested surfaces keep their corners concentric: an element whose corner
+// sits inset DIPs inside a rounded one is rounded nestedRadius(outer,
+// inset), the outer radius less the inset; so a segmented control's
+// segments (2 DIP in) are nestedRadius(radiusControl, 2) = 8, and the
+// sound picker's rows (sp2 in) are radiusControl inside radiusDialog.
+// Views use these constants, nestedRadius or radiusPill, never a literal;
+// the overlay's face is the exception, rounded as its settings say
+// (Overlay.Radius).
 const (
-	radiusChip    = 4
-	radiusControl = 8
+	radiusChip    = 8
+	radiusControl = 10
 	radiusPopover = 12
-	radiusCard    = 12
-	radiusDialog  = 16
+	radiusCard    = 14
+	radiusDialog  = 18
 	radiusSheet   = 20
 	radiusPill    = 999
 )
@@ -205,7 +209,10 @@ func styleTheme(th *ui.Theme) {
 	}
 	th.Scrollbar = k.Text.Alpha(0.22)
 	th.Radius = radiusControl
+	th.DialogRadius = radiusDialog
 	th.PopupRadius = radiusPopover
+	th.ToastRadius = radiusPopover
+	th.TooltipRadius = radiusChip
 }
 
 // inkTheme is th with ink as its accent: MyGo's primary button in it is

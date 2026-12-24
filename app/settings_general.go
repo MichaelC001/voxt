@@ -24,7 +24,7 @@ func (a *app) generalSettings() {
 	settingRow("language", i18n.T("App language"), i18n.T("Follow the system: English when the system's language is not supported."), func() {
 		opts := languageOptions()
 		sig := bindSig(a, &a.settingsForm.language)
-		ui.Select(sig, opts).Key("language-select").Label(i18n.T("App language")).Style(style.Width(px(t, 220))).OnChange(func() {
+		uiSelect(sig, opts).Key("language-select").Label(i18n.T("App language")).Style(style.Width(px(t, 220))).OnChange(func() {
 			a.settingsForm.language = sig.Peek()
 			tag := ""
 			if i := slices.Index(opts, a.settingsForm.language); i > 0 {
@@ -37,7 +37,7 @@ func (a *app) generalSettings() {
 	settingRow("main-language", i18n.T("Main language"), i18n.T("Clean-up keeps your text in it. Translate turns it into English, or Chinese when this is English."), func() {
 		opts := mainLanguageOptions()
 		sig := bindSig(a, &a.settingsForm.mainLanguage)
-		ui.Select(sig, opts).Key("main-language-select").Label(i18n.T("Main language")).Style(style.Width(px(t, 220))).OnChange(func() {
+		uiSelect(sig, opts).Key("main-language-select").Label(i18n.T("Main language")).Style(style.Width(px(t, 220))).OnChange(func() {
 			a.settingsForm.mainLanguage = sig.Peek()
 			code := ""
 			if i := slices.Index(opts, a.settingsForm.mainLanguage); i > 0 {

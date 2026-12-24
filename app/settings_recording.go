@@ -52,7 +52,7 @@ func (a *app) recordingSettings() {
 		custom := i18n.T("Custom")
 		opts := append(slices.Clone(session.EndWords), custom)
 		choiceSig := bindSig(a, &f.endChoice)
-		ui.Select(choiceSig, opts).Key("end-word-select").Label(i18n.T("End word")).Style(style.Width(px(t, 140))).OnChange(func() {
+		uiSelect(choiceSig, opts).Key("end-word-select").Label(i18n.T("End word")).Style(style.Width(px(t, 140))).OnChange(func() {
 			f.endChoice = choiceSig.Peek()
 			if f.endChoice == custom {
 				f.endCustom = true
@@ -73,7 +73,7 @@ func (a *app) recordingSettings() {
 			word := strings.TrimSpace(f.endWord)
 			a.updateSettings(func(s *settings.Settings) { s.Features.EndCommand.Word = word })
 		}
-		ui.TextInput(wordSig).Placeholder("over").OnSubmit(commit).OnChange(func() {
+		uiTextInput(wordSig).Placeholder("over").OnSubmit(commit).OnChange(func() {
 			f.endWord = wordSig.Peek()
 		}).Key("end-word-input").Label(i18n.T("Your end word")).Style(style.Width(px(t, 140))).OnFocusLeave(commit)
 	})

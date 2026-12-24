@@ -353,7 +353,7 @@ func (a *app) aboutSettings() {
 		if a.selfChecking {
 			ui.Spinner()
 		}
-		ui.Button(i18n.T("Run the check")).Key("about-check").Disabled(a.selfChecking).OnClick(a.runSelfCheck)
+		uiButton(i18n.T("Run the check")).Key("about-check").Disabled(a.selfChecking).OnClick(a.runSelfCheck)
 	})
 	for _, ch := range a.checks {
 		ui.Row().Key("check-"+ch.id).Style(style.Gap(px(t, sp2)), style.Align(style.Start)).Children(func() {

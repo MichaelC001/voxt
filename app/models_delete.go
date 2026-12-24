@@ -148,7 +148,7 @@ func (a *app) modelDeleteDialog() {
 		ui.Text(i18n.T("Delete %s?", uitext.ModelName(id))).Style(s.FontWeight(s.Bold))
 		ui.Text(i18n.T("This frees %s. You can download it again later.", uitext.HumanBytes(free))).Style(s.Width(px(t, 380)))
 		ui.Row().Style(s.Gap(px(t, sp2)), s.Justify(s.End)).Children(func() {
-			ui.Button(i18n.T("Cancel")).Key("model-ask-cancel").AutoFocus().OnClick(func() {
+			uiButton(i18n.T("Cancel")).Key("model-ask-cancel").AutoFocus().OnClick(func() {
 				a.modelAsk = ""
 				a.bump()
 			})
@@ -184,7 +184,7 @@ func (a *app) modelSharedDialog() {
 			ui.Text(i18n.T("Delete \"%s\" for all apps?", name)).Style(s.FontWeight(s.Bold))
 			ui.Text(i18n.T("%s will need to download it again (%s).", apps, size)).Style(s.Width(px(t, 400)))
 			ui.Row().Style(s.Gap(px(t, sp2)), s.Justify(s.End)).Children(func() {
-				ui.Button(i18n.T("Cancel")).Key("model-all-cancel").AutoFocus().OnClick(func() {
+				uiButton(i18n.T("Cancel")).Key("model-all-cancel").AutoFocus().OnClick(func() {
 					a.modelShared = nil
 					a.bump()
 				})
@@ -200,11 +200,11 @@ func (a *app) modelSharedDialog() {
 		ui.Text(i18n.N(len(sd.apps), "%s also uses this model, so its files (%s) stay on this Mac.",
 			"%s also use this model, so its files (%s) stay on this Mac.", apps, size)).Style(s.Width(px(t, 400)))
 		ui.Row().Style(s.Gap(px(t, sp2)), s.Justify(s.End), s.Wrap(true)).Children(func() {
-			ui.Button(i18n.T("Cancel")).Key("model-shared-cancel").OnClick(func() {
+			uiButton(i18n.T("Cancel")).Key("model-shared-cancel").OnClick(func() {
 				a.modelShared = nil
 				a.bump()
 			})
-			ui.Button(i18n.T("Delete for all apps")).Key("model-shared-all").OnClick(func() {
+			uiButton(i18n.T("Delete for all apps")).Key("model-shared-all").OnClick(func() {
 				next := *sd
 				next.forAll = true
 				a.modelShared = &next

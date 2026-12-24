@@ -332,7 +332,7 @@ func (a *app) updateSettingsSection() {
 		desc = i18n.T("Last checked %s.", uitext.TimeAgo(p.LastCheck))
 	}
 	settingRowNoteTip("about-update", i18n.T("Check for updates"), tip, desc, func() {
-		ui.Button(i18n.T("Check for Updates")).Key("about-update").OnClick(func() {
+		uiButton(i18n.T("Check for Updates")).Key("about-update").OnClick(func() {
 			a.checkForUpdates()
 		})
 	})

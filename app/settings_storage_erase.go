@@ -191,7 +191,7 @@ func (a *app) eraseDialog() {
 			ui.Text(kept).Style(s.Width(px(t, 420)))
 		}
 		ui.Text(i18n.T("Type DELETE to confirm.")).Style(s.FontSize(px(t, fsCaption)), s.TextColor(s.Palette.TextMuted))
-		ui.TextInput(textSig).Placeholder("DELETE").OnChange(func() {
+		uiTextInput(textSig).Placeholder("DELETE").OnChange(func() {
 			a.resetText = textSig.Peek()
 		}).Key("st-erase-text").Style(s.Width(px(t, 200))).Label(i18n.T("Type DELETE to confirm."))
 	}, func(*ui.Signal[bool]) {

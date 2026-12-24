@@ -22,7 +22,7 @@ func settingRow(key, title, desc string, control func()) {
 func buttonRow(key, title, desc, action string) ui.Element {
 	var button ui.Element
 	settingRow(key, title, desc, func() {
-		button = ui.Button(action).Key(key)
+		button = uiButton(action).Key(key)
 	})
 	return button
 }
@@ -31,7 +31,7 @@ func (a *app) segmentRow(key, title, desc string, field *int, labels ...string) 
 	var control ui.Element
 	settingRow(key, title, desc, func() {
 		sig := bindSig(a, field)
-		control = ui.Segmented(sig, labels...).Key(key + "-seg").Label(title).OnChange(func() {
+		control = uiSegmented(sig, labels...).Key(key + "-seg").Label(title).OnChange(func() {
 			*field = sig.Peek()
 		})
 	})

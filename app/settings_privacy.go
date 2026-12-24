@@ -73,7 +73,7 @@ func (a *app) clearHistoryDialog() {
 		ui.Text(i18n.T("Clear the history?")).Style(style.FontWeight(style.Bold))
 		ui.Text(i18n.T("Every transcription, translation and rewrite, and their recordings, are deleted. This cannot be undone.")).Style(style.Width(px(t, 380)))
 		ui.Row().Style(style.Gap(px(t, sp2)), style.Justify(style.End)).Children(func() {
-			ui.Button(i18n.T("Cancel")).Key("priv-clear-cancel").AutoFocus().OnClick(func() {
+			uiButton(i18n.T("Cancel")).Key("priv-clear-cancel").AutoFocus().OnClick(func() {
 				a.clearHistoryAsk = false
 				askSig.Set(false)
 			})

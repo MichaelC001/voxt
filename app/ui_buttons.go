@@ -30,7 +30,7 @@ func primaryButton(label string) ui.Element {
 	// card), and the caller's Style would go to the button inside it.
 	var b ui.Element
 	ui.ThemeScope(inkTheme(t), func() {
-		b = ui.PrimaryButton(label).Style(s.BorderWidth(1), s.BorderColor(s.Transparent)) // as tall as ui.Button, which has a hairline
+		b = uiPrimaryButton(label).Style(s.BorderWidth(1), s.BorderColor(s.Transparent)) // as tall as uiButton, which has a hairline
 	})
 	return b
 }
@@ -41,7 +41,7 @@ func primaryIconButton(ic icons.Icon, label string) ui.Element {
 	t := c.Theme()
 	var b ui.Element
 	ui.ThemeScope(inkTheme(t), func() {
-		b = ui.PrimaryButton("").Style(s.BorderWidth(1), s.BorderColor(s.Transparent)) // as tall as ui.Button
+		b = uiPrimaryButton("").Style(s.BorderWidth(1), s.BorderColor(s.Transparent)) // as tall as uiButton
 		b.Children(func() {
 			ui.Icon(ic.Linear).Style(s.Width(labelIcon(t)), s.Height(labelIcon(t)))
 			ui.Text(label).Style(s.SingleLine(true))
@@ -61,7 +61,7 @@ func recordButton(label string) ui.Element {
 	rec.AccentHover, rec.AccentPressed = k.Record.Mix(s.Hex("#000000"), 0.1), k.Record.Mix(s.Hex("#000000"), 0.2)
 	var b ui.Element
 	ui.ThemeScope(&rec, func() {
-		b = ui.PrimaryButton(label).Style(s.BorderWidth(1), s.BorderColor(s.Transparent)) // as tall as ui.Button
+		b = uiPrimaryButton(label).Style(s.BorderWidth(1), s.BorderColor(s.Transparent)) // as tall as uiButton
 	})
 	return b
 }
@@ -71,7 +71,7 @@ func recordButton(label string) ui.Element {
 func secondaryIconButton(ic icons.Icon, label string) ui.Element {
 	c := ui.Current()
 	t := curTheme(c)
-	b := ui.Button("")
+	b := uiButton("")
 	b.Children(func() {
 		ui.Icon(ic.Linear).Style(s.Width(labelIcon(t)), s.Height(labelIcon(t)))
 		ui.Text(label).Style(s.SingleLine(true))

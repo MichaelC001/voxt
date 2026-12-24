@@ -322,21 +322,21 @@ While a session is live (or the answer card shows) the bindings go to the helper
 
 ### Corner radii
 
-One scale in `ui_tokens.go`, by a surface's size and level: the larger and the higher over the page, the rounder. Views take a constant, `nestedRadius` or `radiusPill`, never a literal.
+One scale in `ui_tokens.go` (matching AudioSmith's), by a surface's size and level: the larger and the higher over the page, the rounder. Views take a constant, `nestedRadius` or `radiusPill`, never a literal; built-in MyGo controls that hardcode `Radius(6)` or `Radius(4)` (`Button`, `PrimaryButton`, `TextInput`, `TextArea`, `Select`, `Segmented`) go through the thin wrappers in `ui_controls.go` (`TestNoBareMyGoControlsInApp` enforces this).
 
 | Token | DIPs | Surfaces |
 |---|---|---|
-| `radiusChip` | 4 | chips, keycaps (`kbd`), small buttons inside a row (Clear all, Remove, Copy a token) |
-| `radiusControl` | 8 | buttons, inputs, list rows, the rows of a menu or a list (MyGo's `Theme.Radius`) |
-| `radiusPopover` | 12 | menus and popovers: a select's list (MyGo's `Theme.PopupRadius`, which popovers and popover menus take too), toasts, the overlay's language menu |
-| `radiusCard` | 12 | cards on a page, the notification cards |
-| `radiusDialog` | 16 | dialogs (`dialogFrame`: the remote service dialog, Network…, History settings, the dictionary's term; `modal`: the confirmations, the ? sheet), Moving the data folder, the command palette; the sound picker (its rows `sp2` in) |
-| `radiusSheet` | 20 | the large dialogs over the whole window: Settings, the onboarding; the notices popover (its cards `sp2` in) |
+| `radiusChip` | 8 | tags, chips, keycaps (`kbd`), small buttons inside a row (Clear all, Remove, Insert variable), tooltips (`Theme.TooltipRadius`) |
+| `radiusControl` | 10 | buttons, inputs, textareas, selects, segmented controls/tabs, search fields, sidebar items, list rows, banners, filter chips (`Theme.Radius`) |
+| `radiusPopover` | 12 | menus and popovers: a select's list (`Theme.PopupRadius`, which popovers and popover menus take too), toasts (`Theme.ToastRadius`), the overlay's language menu |
+| `radiusCard` | 14 | cards on a page (`card`, `fillCard`, remote cards, onboarding card), notification cards |
+| `radiusDialog` | 18 | dialogs (`Theme.DialogRadius`, `dialogFrame`, `modal`), Moving the data folder, the command palette, the sound picker (its rows `sp2` in) |
+| `radiusSheet` | 20 | the large dialogs over the whole window: Settings, the onboarding |
 | `radiusPill` | 999 | pills and circles (MyGo fits a radius to half the shorter side) |
 
-Nested corners stay concentric: an element whose corner sits `inset` inside a rounded surface is rounded `nestedRadius(outer, inset)` = outer − inset (0 at least). A popover's rows sit `sp1` in, so they are `radiusControl`; the palette's rows sit 6 in, so they are 10; the notification cards (12) sit `sp2` in the notices popover, so it is 20; the overlay's language rows sit 6 in, so they are 6. Where content sits further in than `sp1`, the panel gets rounder (outer = inner + inset) rather than the rows squarer.
+Nested corners stay concentric: an element whose corner sits `inset` inside a rounded surface is rounded `nestedRadius(outer, inset)` = outer − inset (0 at least). A segmented control's segments sit 2 in, so they are `nestedRadius(radiusControl, 2)` = 8; the sound picker's rows (`radiusControl` = 10) sit `sp2` in inside `radiusDialog` (18); the palette's rows sit 6 in inside `radiusDialog`, so they are 12; the notification cards (14) sit `sp2` in the notices popover, so it is 22; the overlay's language rows sit 6 in, so they are 6. Where content sits further in than `sp1`, the panel gets rounder (outer = inner + inset) rather than the rows squarer.
 
-Native surfaces: context menus and `Element.Menu` are the platform's (NSMenu on macOS), rounded by the system. The recording pill and the answer card are real windows (panels that never take the keyboard, transparent) that draw their own face: rounded as the user sets in Overlay style (`Overlay.Radius`, 24 by default), with the window's material masked to the same corners (`SetVibrancyStyle`); the scale leaves them alone, as it does the overlay's own geometry (`layout.BubbleRadius`, the Overlay style preview's `ovPreviewRadius`). Tooltips keep MyGo's.
+Native surfaces: context menus and `Element.Menu` are the platform's (NSMenu on macOS), rounded by the system. The recording pill and the answer card are real windows (panels that never take the keyboard, transparent) that draw their own face: rounded as the user sets in Overlay style (`Overlay.Radius`, 24 by default), with the window's material masked to the same corners (`SetVibrancyStyle`); the scale leaves them alone, as it does the overlay's own geometry (`layout.BubbleRadius`, the Overlay style preview's `ovPreviewRadius`).
 
 ## 4. Data on disk (macOS)
 

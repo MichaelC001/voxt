@@ -281,7 +281,7 @@ func (a *app) sidebar() {
 						// colours) without Themed's box, which paints the
 						// page's Background around each item.
 						ui.ThemeScope(th, func() {
-							item := ui.SidebarItem(p.path, p.icon.Get(sel), pageTitle(p.path)).Style(style.Padding(px(t, 4), px(t, sp2)))
+							item := ui.SidebarItem(p.path, p.icon.Get(sel), pageTitle(p.path)).Style(style.Radius(px(t, radiusControl)), style.Padding(px(t, 4), px(t, sp2)))
 							if sel {
 								// The pressed grey under the pointer and pressed too:
 								// MyGo 1.0 paints a chosen item in Accent while the

@@ -229,7 +229,7 @@ func (a *app) historyDeleteDialog() {
 		ui.Text(i18n.T("Its texts and its recording are deleted. This cannot be undone."))
 	}, func() {
 		ui.Spacer()
-		ui.Button(i18n.T("Cancel")).Key("hist-del-cancel").AutoFocus().OnClick(a.dismissDialog(&h.delAsk))
+		uiButton(i18n.T("Cancel")).Key("hist-del-cancel").AutoFocus().OnClick(a.dismissDialog(&h.delAsk))
 		recordButton(i18n.T("Delete")).Key("hist-del-ok").OnClick(func() {
 			h.delAsk = false
 			delSig.Set(false)

@@ -222,7 +222,7 @@ func (a *app) dictSort() {
 		sel = used
 	}
 	selSig := ui.NewSignal(sel)
-	ui.Select(selSig, []string{az, used}).Key("dict-sort").Label(i18n.T("Sort terms")).Style(style.Width(px(t, 140))).OnChange(func() {
+	uiSelect(selSig, []string{az, used}).Key("dict-sort").Label(i18n.T("Sort terms")).Style(style.Width(px(t, 140))).OnChange(func() {
 		d.byUse = selSig.Peek() == used
 		d.items = nil
 		a.bump()

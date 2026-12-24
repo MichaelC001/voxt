@@ -33,7 +33,7 @@ func newDictEdit(name string) dictEdit {
 }
 
 func (e *dictEdit) input(a *app, save func()) *ui.TextInputElement {
-	return ui.TextInput(e.name).OnSubmit(save).OnChange(func() {
+	return uiTextInput(e.name).OnSubmit(save).OnChange(func() {
 		if e.err != "" {
 			e.err = ""
 			a.bump()
@@ -43,7 +43,7 @@ func (e *dictEdit) input(a *app, save func()) *ui.TextInputElement {
 
 func (e *dictEdit) actions(key string, open *ui.Signal[bool], save func()) {
 	ui.Spacer()
-	ui.Button(i18n.T("Cancel")).Key(key + "-cancel").OnClick(func() { open.Set(false) })
+	uiButton(i18n.T("Cancel")).Key(key + "-cancel").OnClick(func() { open.Set(false) })
 	primaryButton(i18n.T("Save")).Key(key + "-save").Disabled(e.saving).OnClick(save)
 }
 
@@ -88,7 +88,7 @@ func (ch *choice) pick(key, label string, id *string) {
 	t := curTheme(c)
 	i := max(slices.Index(ch.ids, *id), 0)
 	selSig := ui.NewSignal(ch.labels[i])
-	ui.Select(selSig, ch.labels).Key(key).Label(label).Style(s.Width(px(t, 260))).OnChange(func() {
+	uiSelect(selSig, ch.labels).Key(key).Label(label).Style(s.Width(px(t, 260))).OnChange(func() {
 		*id = ch.ids[max(slices.Index(ch.labels, selSig.Peek()), 0)]
 	})
 }
@@ -112,10 +112,10 @@ func (a *app) termDialog() {
 			e.input(a, save).Placeholder("VoxtMini").Key("term-term").Label(i18n.T("Term as written")).AutoFocus()
 		})
 		fieldInfo(i18n.T("Aliases"), i18n.T("Misrecognitions to replace, separated by commas: Vox Tunew, 沃克斯牛."), func() {
-			ui.TextInput(e.aliases).Placeholder(i18n.T("Vox Tunew, 沃克斯牛")).Key("term-aliases").Label(i18n.T("Aliases of the term"))
+			uiTextInput(e.aliases).Placeholder(i18n.T("Vox Tunew, 沃克斯牛")).Key("term-aliases").Label(i18n.T("Aliases of the term"))
 		})
 		fieldInfo(i18n.T("Note"), i18n.T("For you only: it is sent nowhere."), func() {
-			ui.TextArea(e.note).Key("term-note").Label(i18n.T("Note on the term")).Style(s.MinHeight(px(t, 56)))
+			uiTextArea(e.note).Key("term-note").Label(i18n.T("Note on the term")).Style(s.MinHeight(px(t, 56)))
 		})
 		if len(d.cats) > 0 {
 			var ch choice

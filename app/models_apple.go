@@ -159,7 +159,7 @@ func (a *app) appleSpeechNotices() {
 	}
 	if a.appleSt.Speech.Engine != "" && (a.perms.speech == permission.Denied || a.perms.speech == permission.Restricted) {
 		notice("apple-perm", noticeWarn, i18n.T("Speech recognition is not allowed."), "", func() {
-			ui.Button(i18n.T("Open Permissions")).Key("apple-perm-open").OnClick(func() {
+			uiButton(i18n.T("Open Permissions")).Key("apple-perm-open").OnClick(func() {
 				a.navigate("/settings/permissions")
 			})
 		}, nil)

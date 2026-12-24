@@ -65,7 +65,7 @@ func (a *app) logsView(panel bool) {
 			labels = append(labels, uitext.LogSourceLabel(s))
 		}
 		chosen := ui.NewSignal(uitext.LogSourceLabel(a.logsSource))
-		ui.Select(chosen, labels).Key("logs-source").Label(i18n.T("Source")).Style(style.MinWidth(px(t, 110)), style.Shrink(1)).OnChange(func() {
+		uiSelect(chosen, labels).Key("logs-source").Label(i18n.T("Source")).Style(style.MinWidth(px(t, 110)), style.Shrink(1)).OnChange(func() {
 			v := chosen.Peek()
 			for _, src := range logSources {
 				if uitext.LogSourceLabel(src) == v {
@@ -75,7 +75,7 @@ func (a *app) logsView(panel bool) {
 			a.bump()
 		})
 		querySig := bindSig(a, &a.logsQuery)
-		ui.TextInput(querySig).Placeholder(i18n.T("Filter")).OnChange(func() {
+		uiTextInput(querySig).Placeholder(i18n.T("Filter")).OnChange(func() {
 			a.logsQuery = querySig.Peek()
 			a.bump()
 		}).Key("logs-search").Style(style.Width(px(t, 200)), style.Shrink(1), style.MinWidth(px(t, 80))).Label(i18n.T("Filter the logs"))

@@ -84,7 +84,7 @@ func (a *app) modelCard(id string) {
 			notice("model-err", noticeError, msg, more, func() {
 				a.reportLink(failure{key: m.ID, title: i18n.T("The download failed"), code: codeModel, kind: kindModelDownload,
 					where: "Models › Model card", message: st.Err.Error()})
-				ui.Button(i18n.T("Try again")).Key("retry").OnClick(func() {
+				uiButton(i18n.T("Try again")).Key("retry").OnClick(func() {
 					a.downloadModel(m.ID)
 				})
 			}, nil)
@@ -227,13 +227,13 @@ func modelMemText(b int64) string {
 func (a *app) modelActions(m models.Model, st models.Status, name string) {
 	switch {
 	case st.Downloading:
-		ui.Button(i18n.T("Cancel")).Key("cancel").Label(i18n.T("Cancel downloading %s", name)).OnClick(func() {
+		uiButton(i18n.T("Cancel")).Key("cancel").Label(i18n.T("Cancel downloading %s", name)).OnClick(func() {
 			a.cancelModel(m.ID)
 		})
 	case st.Installed:
 	case m.Borrowed || st.OnDisk: // another app's on this Mac: VoxtMini's once used
 		if st.OnDisk {
-			ui.Button(i18n.T("Use it")).Key("use").Label(i18n.T("Use %s", name)).OnClick(func() {
+			uiButton(i18n.T("Use it")).Key("use").Label(i18n.T("Use %s", name)).OnClick(func() {
 				a.useModel(m.ID)
 			})
 		}

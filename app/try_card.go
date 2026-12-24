@@ -144,7 +144,7 @@ func (a *app) noticeButton(key, action string, clear func()) func() {
 		return nil
 	}
 	return func() {
-		ui.Button(label).Key(key).OnClick(func() {
+		uiButton(label).Key(key).OnClick(func() {
 			clear()
 			a.noticeAction(action)
 		})

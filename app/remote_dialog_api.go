@@ -26,7 +26,7 @@ func (a *app) chatAPI(pr providers.Preset) {
 		}
 		selSig := ui.NewSignal(sel)
 		fieldInfo(i18n.T("API"), i18n.T("Some services search the web only through Responses."), func() {
-			ui.Select(selSig, labels).Key("rm-api").Label(i18n.T("API")).Style(s.Width(px(t, 320))).OnChange(func() {
+			uiSelect(selSig, labels).Key("rm-api").Label(i18n.T("API")).Style(s.Width(px(t, 320))).OnChange(func() {
 				d.api = ""
 				if selSig.Get() == labels[1] {
 					d.api = llm.APIResponses

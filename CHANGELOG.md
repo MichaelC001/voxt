@@ -4,9 +4,15 @@ All notable changes to VoxtMini. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-24
+
 ### Added
 
 - Added [Rapid-MLX](https://github.com/raullenchai/Rapid-MLX) (`rapid-mlx`, `http://127.0.0.1:8000/v1`, key optional) as a local OpenAI-compatible language server preset in **Models → Remote services** (#171).
+
+### Changed
+
+- Buttons, text fields, menus, cards and dialogs have larger, consistent rounded corners.
 
 ### Fixed
 
@@ -19,6 +25,10 @@ All notable changes to VoxtMini. The format follows [Keep a Changelog](https://k
 #### 新增
 
 - 在 **模型 → 远程服务** 中新增本机 OpenAI 兼容语言模型预设 [Rapid-MLX](https://github.com/raullenchai/Rapid-MLX)（`rapid-mlx`，`http://127.0.0.1:8000/v1`，免密钥）（#171）。
+
+#### 变更
+
+- 按钮、输入框、菜单、卡片和对话框统一采用更大的圆角。
 
 #### 修复
 

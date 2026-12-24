@@ -26,7 +26,7 @@ func (a *app) sharedKeyOffer(name string) {
 	text := i18n.T("Use the %s key from %s (%s)", name, actnow.AppName(e.AddedBy), e.Hint)
 	fieldInfo(uitext.KeyLabel(d.preset.Kind, d.preset.ID), "", func() {
 		banner(icons.KeyMinimalisticSquare, tok(t).Text2, text, func() {
-			ui.Button(i18n.T("Use this key")).Key("rm-shared-use").Style(s.NoShrink(true)).OnClick(func() {
+			uiButton(i18n.T("Use this key")).Key("rm-shared-use").Style(s.NoShrink(true)).OnClick(func() {
 				a.useSharedKey()
 			})
 			ghostButton(i18n.T("Enter another key")).Key("rm-shared-other").Style(s.NoShrink(true)).OnClick(func() {

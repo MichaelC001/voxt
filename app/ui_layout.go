@@ -48,7 +48,7 @@ func pageHeaderTip(title, tip string, trailing func()) {
 }
 
 // card is a flat card: the page's background inside a hairline border,
-// radius 12. Give it children.
+// rounded by radiusCard. Give it children.
 func card() ui.Element {
 	c := ui.Current()
 	t := curTheme(c)
@@ -195,7 +195,7 @@ func searchField(key string, value *ui.Signal[string], placeholder string, maxW 
 		box.Style(s.MaxWidth(maxW))
 	}
 	box.Children(func() {
-		in = ui.TextInput(value).Placeholder(placeholder)
+		in = uiTextInput(value).Placeholder(placeholder)
 		in.Key(key).Label(placeholder).Style(s.Grow(1), s.MinWidth(0), s.Padding(t.Space(1.5), t.Space(2.5), t.Space(1.5), px(t, 30)))
 		ui.Column().Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Bottom(0), s.Width(px(t, 30)), s.Align(s.Center), s.Justify(s.Center)).PassThrough(true).Children(func() {
 			ui.Icon(icons.Magnifer.Linear).Style(s.Width(px(t, 14)), s.Height(px(t, 14)), s.TextColor(k.Text3))

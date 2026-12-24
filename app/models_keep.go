@@ -88,7 +88,7 @@ func (a *app) modelsAdvanced() {
 			}
 			opts := keepLabels()
 			keepSig := bindSig(a, &a.modelKeepSel)
-			ui.Select(keepSig, opts).Key("models-keep-select").Label(i18n.T("Keep models loaded")).Style(style.Width(px(t, 200)), style.Shrink(1), style.MinWidth(px(t, 140))).OnChange(func() {
+			uiSelect(keepSig, opts).Key("models-keep-select").Label(i18n.T("Keep models loaded")).Style(style.Width(px(t, 200)), style.Shrink(1), style.MinWidth(px(t, 140))).OnChange(func() {
 				sel := keepSig.Get()
 				a.modelKeepSel = sel
 				v := settings.KeepChoices[max(slices.Index(opts, sel), 0)]

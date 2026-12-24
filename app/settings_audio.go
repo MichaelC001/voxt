@@ -193,7 +193,7 @@ func (a *app) audioSettings() {
 	switch {
 	case !a.helperReady():
 		notice("audio-no-helper", noticeWarn, i18n.T("The helper is not running: the microphones cannot be listed."), "", func() {
-			ui.Button(i18n.T("Restart the helper")).Key("audio-restart").OnClick(func() {
+			uiButton(i18n.T("Restart the helper")).Key("audio-restart").OnClick(func() {
 				a.restartHelper()
 			})
 		}, nil)

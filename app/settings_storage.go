@@ -305,7 +305,7 @@ func (a *app) storageSettings() {
 	}
 	open := func(key, dir string) {
 		if dir != "" && a.win != nil {
-			ui.Button(i18n.T("Open")).Key(key).OnClick(func() {
+			uiButton(i18n.T("Open")).Key(key).OnClick(func() {
 				mygo.Shell.OpenPath(dir)
 			})
 		}
@@ -314,24 +314,24 @@ func (a *app) storageSettings() {
 	sectionTitle(i18n.T("Data folder"))
 	settingRow("st-data", uitext.ShortPath(a.dataDir()), "", func() {
 		open("st-open-data", a.dataDir())
-		ui.Button(i18n.T("Move")).Key("st-move").Disabled(a.moving).OnClick(func() {
+		uiButton(i18n.T("Move")).Key("st-move").Disabled(a.moving).OnClick(func() {
 			chooseMoveDir(a, a.startMove)
 		})
 	})
 	if dir := a.prefs.History.AudioDir; dir != "" {
 		// Recordings kept elsewhere (history_settings.go).
 		settingRowNote("st-audio", i18n.T("Recordings folder"), uitext.ShortPath(dir), func() {
-			ui.Button(i18n.T("History settings")).Key("st-audio-settings").OnClick(a.showHistorySettings)
+			uiButton(i18n.T("History settings")).Key("st-audio-settings").OnClick(a.showHistorySettings)
 		})
 	}
 	if l := a.stLoc; l.Previous != "" {
 		settingRowNote("st-prev", i18n.T("The previous data folder is still there"), uitext.ShortPath(l.Previous), func() {
-			ui.Button(i18n.T("Remove it")).Key("st-prev-rm").OnClick(a.removePrevious)
+			uiButton(i18n.T("Remove it")).Key("st-prev-rm").OnClick(a.removePrevious)
 		})
 	}
 	if l := a.stLoc; l.Failed != "" {
 		settingRowNote("st-failed", i18n.T("The last move did not happen"), l.Failed, func() {
-			ui.Button(i18n.T("Dismiss")).Key("st-failed-ok").OnClick(a.dismissMoveFailure)
+			uiButton(i18n.T("Dismiss")).Key("st-failed-ok").OnClick(a.dismissMoveFailure)
 		})
 	}
 	if a.moveErr != "" {
@@ -384,7 +384,7 @@ func (a *app) resetModal(cancelKey string, body func(), action func(*ui.Signal[b
 	a.modal("storage-reset", open, func() {
 		body()
 		ui.Row().Style(style.Gap(px(t, sp2)), style.Justify(style.End)).Children(func() {
-			ui.Button(i18n.T("Cancel")).Key(cancelKey).AutoFocus().OnClick(func() { open.Set(false) })
+			uiButton(i18n.T("Cancel")).Key(cancelKey).AutoFocus().OnClick(func() { open.Set(false) })
 			action(open)
 		})
 	})
@@ -399,7 +399,7 @@ func (a *app) storageDialogs() {
 			ui.Text(i18n.T("Reset all settings?")).Style(style.FontWeight(style.Bold))
 			ui.Text(i18n.T("Your history and dictionary stay.")).Style(style.Width(px(t, 380)))
 		}, func(open *ui.Signal[bool]) {
-			ui.Button(i18n.T("Reset the settings")).Key("st-ask-ok").OnClick(func() {
+			uiButton(i18n.T("Reset the settings")).Key("st-ask-ok").OnClick(func() {
 				a.resetAsk = ""
 				open.Set(false)
 				a.resetSettings()
@@ -428,7 +428,7 @@ func (a *app) storageDialogs() {
 				ui.ProgressBar(frac)
 				ui.Textf("%s / %s", uitext.HumanBytes(a.moveDone), uitext.HumanBytes(a.moveTotal)).Style(style.FontSize(px(t, fsCaption)), style.TextColor(style.Palette.TextMuted))
 				ui.Row().Style(style.Justify(style.End)).Children(func() {
-					ui.Button(i18n.T("Cancel")).Key("st-move-cancel").Disabled(a.moveCancel == nil).OnClick(func() {
+					uiButton(i18n.T("Cancel")).Key("st-move-cancel").Disabled(a.moveCancel == nil).OnClick(func() {
 						if a.moveCancel != nil {
 							a.moveCancel()
 						}

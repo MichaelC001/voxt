@@ -23,12 +23,12 @@ func (a *app) feedbackSection() {
 func (a *app) fbOtherWays() {
 	sectionTitle(i18n.T("Other ways"))
 	settingRowNote("fb-web", i18n.T("Send feedback on the web"), "actnow.dev", func() {
-		ui.Button(i18n.T("Open")).Key("fb-web-open").OnClick(func() {
+		uiButton(i18n.T("Open")).Key("fb-web-open").OnClick(func() {
 			openExternal(a.fbWebURL())
 		})
 	})
 	settingRowNote("fb-github", i18n.T("Or open an issue on GitHub"), i18n.T("Public: anyone can read it. Settings → About → Report a bug fills in the diagnostics."), func() {
-		ui.Button(i18n.T("Open GitHub")).Key("fb-github-open").OnClick(func() {
+		uiButton(i18n.T("Open GitHub")).Key("fb-github-open").OnClick(func() {
 			openExternal(issuesURL)
 		})
 	})

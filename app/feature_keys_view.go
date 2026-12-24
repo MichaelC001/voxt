@@ -119,7 +119,7 @@ func (a *app) keySelect(feature string, i int, r *keyRow, cur, key, label string
 		r.sel = uitext.HotkeyText(cur)
 	}
 	sig := ui.NewSignal(r.sel)
-	return ui.Select(sig, opts).Key(key).Label(label).Style(style.Width(px(curTheme(ui.Current()), 180))).OnChange(func() {
+	return uiSelect(sig, opts).Key(key).Label(label).Style(style.Width(px(curTheme(ui.Current()), 180))).OnChange(func() {
 		r.sel = sig.Peek()
 		a.chooseKeys(feature, i, r, byLabel)
 	})
@@ -142,7 +142,7 @@ func (a *app) customKeys(r *keyRow, label string, save func(keys string)) {
 			save(r.text)
 		}
 	}
-	in := ui.TextInput(textSig).Placeholder("Control+Option+Space").OnChange(func() {
+	in := uiTextInput(textSig).Placeholder("Control+Option+Space").OnChange(func() {
 		r.text = textSig.Get()
 		r.edited = true
 	}).OnSubmit(commit)

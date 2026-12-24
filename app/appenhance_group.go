@@ -48,7 +48,7 @@ func (a *app) aeDetail(g appctx.Group) {
 	card().Key("ae-group-card").Children(func() {
 		ui.Row().Style(s.Gap(px(t, sp2)), s.Align(s.Center)).Children(func() {
 			nameSig := bindSig(a, &p.name)
-			ui.TextInput(nameSig).Placeholder(i18n.T("Group name")).OnChange(func() {
+			uiTextInput(nameSig).Placeholder(i18n.T("Group name")).OnChange(func() {
 				name := nameSig.Peek()
 				p.name = name
 				a.updateGroup(g.ID, func(g *appctx.Group) { g.Name = name })
@@ -96,7 +96,7 @@ func (a *app) aeScene(g appctx.Group) {
 	p := &a.aePage
 	sectionTitleTip(i18n.T("Scene prompt"), i18n.T("Added to the features' prompts, never instead of them."))
 	promptSig := bindSig(a, &p.prompt)
-	ui.TextArea(promptSig).
+	uiTextArea(promptSig).
 		Placeholder(i18n.T("For example: this is a team chat; keep it short and casual, no greetings or sign-offs.")).
 		OnChange(func() {
 			v := promptSig.Peek()
@@ -199,7 +199,7 @@ func (a *app) aeURLs(g appctx.Group) {
 				a.aeAddURL(g)
 				a.bump()
 			}
-			ui.TextInput(urlSig).Placeholder("github.com/acme/*").OnSubmit(addURL).OnChange(func() {
+			uiTextInput(urlSig).Placeholder("github.com/acme/*").OnSubmit(addURL).OnChange(func() {
 				p.urlIn = urlSig.Peek()
 				if p.urlErr != "" {
 					p.urlErr = ""
@@ -207,7 +207,7 @@ func (a *app) aeURLs(g appctx.Group) {
 				}
 			}).Key("ae-url-in").Label(i18n.T("New website rule")).
 				Style(s.Font("monospace"), s.Grow(1), s.MinWidth(0), s.MaxWidth(px(t, 360)))
-			ui.Button(i18n.T("Add")).Key("ae-url-add").Label(i18n.T("Add the website rule")).Disabled(func() bool {
+			uiButton(i18n.T("Add")).Key("ae-url-add").Label(i18n.T("Add the website rule")).Disabled(func() bool {
 				return strings.TrimSpace(urlSig.Get()) == ""
 			}).OnClick(addURL)
 		})
@@ -265,7 +265,7 @@ func (a *app) aeAutoKey(g appctx.Group) {
 			selected = i18n.T("Custom")
 		}
 		selSig := ui.NewSignal(selected)
-		ui.Select(selSig, opts).Key("ae-key-sel").Label(i18n.T("Key after inserting")).Style(s.Width(px(t, 180))).OnChange(func() {
+		uiSelect(selSig, opts).Key("ae-key-sel").Label(i18n.T("Key after inserting")).Style(s.Width(px(t, 180))).OnChange(func() {
 			if selSig.Peek() == i18n.T("Custom") {
 				p.keyCustom, p.keyText, p.keyErr = true, g.AutoKey, ""
 				a.bump()
@@ -289,7 +289,7 @@ func (a *app) aeAutoKey(g appctx.Group) {
 				a.updateGroup(g.ID, func(g *appctx.Group) { g.AutoKey = keys })
 			}
 		}
-		ui.TextInput(textSig).Placeholder("Command+Return").OnSubmit(commit).OnChange(func() {
+		uiTextInput(textSig).Placeholder("Command+Return").OnSubmit(commit).OnChange(func() {
 			p.keyText = textSig.Peek()
 		}).Key("ae-key-custom").Label(i18n.T("Custom key after inserting")).Style(s.Font("monospace"), s.MaxWidth(px(t, 300))).OnFocusLeave(commit)
 		if p.keyErr != "" {

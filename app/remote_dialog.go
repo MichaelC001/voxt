@@ -100,7 +100,7 @@ func (a *app) providerDialogView() {
 			if !slices.Contains(opts, d.model) {
 				opts = append([]string{d.model}, opts...)
 			}
-			ui.Select(modelSig, opts).Key("rm-model").Label(i18n.T("Model")).Style(style.Width(px(t, 320))).OnChange(func() {
+			uiSelect(modelSig, opts).Key("rm-model").Label(i18n.T("Model")).Style(style.Width(px(t, 320))).OnChange(func() {
 				d.model = modelSig.Get()
 			})
 			ui.Show(func() bool { return modelSig.Get() == otherModel() }, func() {
@@ -121,7 +121,7 @@ func (a *app) providerDialogView() {
 			})
 		}
 	}, func() {
-		ui.Button(i18n.T("Test connection")).Key("rm-dlg-test").Disabled(d.test.running() || d.saving).Style(style.NoShrink(true)).OnClick(a.testDialog)
+		uiButton(i18n.T("Test connection")).Key("rm-dlg-test").Disabled(d.test.running() || d.saving).Style(style.NoShrink(true)).OnClick(a.testDialog)
 		// The test's state, beside its button; a long reason is cut, its
 		// ⓘ tells the whole of it.
 		ui.Row().Key("rm-dlg-status").Style(style.Gap(px(t, sp1)), style.Align(style.Center), style.Grow(1), style.Shrink(1), style.Basis(0), style.MinWidth(0)).Children(func() {
@@ -149,7 +149,7 @@ func (a *app) speechAdvanced(pr providers.Preset) {
 	}
 	selSig := ui.NewSignal(labels[slices.Index(codes, d.language)])
 	fieldInfo(i18n.T("Language"), "", func() {
-		ui.Select(selSig, labels).Key("rm-lang").Label(i18n.T("Language")).Style(style.Width(px(t, 320))).OnChange(func() {
+		uiSelect(selSig, labels).Key("rm-lang").Label(i18n.T("Language")).Style(style.Width(px(t, 320))).OnChange(func() {
 			if idx := slices.Index(labels, selSig.Get()); idx >= 0 {
 				d.language = codes[idx]
 			}
@@ -159,7 +159,7 @@ func (a *app) speechAdvanced(pr providers.Preset) {
 	if pr.Prompt {
 		fieldInfo(i18n.T("Recognition prompt"), i18n.T("Topics and names that help recognition. Your dictionary's terms are added."), func() {
 			sig := bindSig(a, &d.prompt)
-			ui.TextArea(sig).Placeholder(i18n.T("Optional")).OnChange(func() {
+			uiTextArea(sig).Placeholder(i18n.T("Optional")).OnChange(func() {
 				d.prompt = sig.Get()
 			}).Key("rm-prompt").Label(i18n.T("Recognition prompt")).Style(style.MinHeight(px(t, 64)))
 		})
@@ -191,7 +191,7 @@ func (a *app) chatAdvanced(pr providers.Preset) {
 	})
 	fieldInfo(i18n.T("Extra body (JSON)"), i18n.T("Merged into every request, over the service's defaults: for example {\"thinking\": {\"type\": \"enabled\"}} turns thinking on where VoxtMini turns it off."), func() {
 		sig := bindSig(a, &d.body)
-		ui.TextArea(sig).Placeholder("{}").OnChange(func() {
+		uiTextArea(sig).Placeholder("{}").OnChange(func() {
 			d.body = sig.Get()
 		}).Key("rm-body").Label(i18n.T("Extra body (JSON)")).Style(style.MinHeight(px(t, 56)))
 	})

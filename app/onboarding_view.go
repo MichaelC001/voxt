@@ -244,7 +244,7 @@ func (a *app) obFooter() {
 			})
 			primaryButton(i18n.T("Continue")).Disabled(true).Tooltip(i18n.T("A try that gives a result unlocks Continue"))
 		case a.obReuseShown(): // the reuse card's Use them is the step's primary button
-			ui.Button(i18n.T("Continue")).Key("ob-next").OnClick(func() {
+			uiButton(i18n.T("Continue")).Key("ob-next").OnClick(func() {
 				a.obGo(a.ob.step + 1)
 			})
 		default:

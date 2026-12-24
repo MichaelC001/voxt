@@ -330,7 +330,7 @@ func (a *app) noticePopover(anchor ui.Element) {
 
 // noticeRadius rounds the notification cards, in the sidebar and in the
 // rail's popover; noticeInset is how far they sit in the popover, which
-// is rounded noticeRadius+noticeInset (radiusSheet), concentric with them.
+// is rounded noticeRadius+noticeInset, concentric with them.
 const (
 	noticeRadius = radiusCard
 	noticeInset  = sp2

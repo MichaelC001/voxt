@@ -73,11 +73,11 @@ func (a *app) mcpKnownAgentsCard() {
 					sub += " · " + it.grants
 				}
 				integrationLabel(it.name, sub, k.Text2)
-				ui.Button(i18n.T("Ask again")).Key(fmt.Sprintf("integ-mcp-ask-%d", i)).Style(style.NoShrink(true)).OnClick(func() {
+				uiButton(i18n.T("Ask again")).Key(fmt.Sprintf("integ-mcp-ask-%d", i)).Style(style.NoShrink(true)).OnClick(func() {
 					a.askAgainMCPClient(it.key)
 					a.toast(i18n.T("Will ask again"))
 				})
-				ui.Button(i18n.T("Forget")).Key(fmt.Sprintf("integ-mcp-forget-%d", i)).Style(style.NoShrink(true)).OnClick(func() {
+				uiButton(i18n.T("Forget")).Key(fmt.Sprintf("integ-mcp-forget-%d", i)).Style(style.NoShrink(true)).OnClick(func() {
 					a.forgetMCPClient(it.key)
 				})
 			})
@@ -91,7 +91,7 @@ func (a *app) mcpAuditCard() {
 	k := tok(t)
 
 	integrationHeading(i18n.T("Records"), a.loadMCPAudit, func() {
-		ui.Button(i18n.T("Clear")).Key("integ-mcp-audit-clear").Disabled(len(a.mcpAuditRows) == 0).Style(style.NoShrink(true)).OnClick(a.clearMCPAudit)
+		uiButton(i18n.T("Clear")).Key("integ-mcp-audit-clear").Disabled(len(a.mcpAuditRows) == 0).Style(style.NoShrink(true)).OnClick(a.clearMCPAudit)
 	})
 
 	if len(a.mcpAuditRows) == 0 {

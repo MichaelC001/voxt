@@ -48,7 +48,7 @@ func (a *app) translateSettings() {
 	settingRow("tl-target", i18n.T("Translate into"),
 		i18n.T("Automatic: English, or Chinese when your main language is English."), func() {
 			langSig := bindSig(a, &u.lang)
-			ui.Select(langSig, opts).Key("tl-target-sel").Label(i18n.T("Target language")).Style(style.Width(px(t, 260)), style.Shrink(1), style.MinWidth(px(t, 160))).OnChange(func() {
+			uiSelect(langSig, opts).Key("tl-target-sel").Label(i18n.T("Target language")).Style(style.Width(px(t, 260)), style.Shrink(1), style.MinWidth(px(t, 160))).OnChange(func() {
 				v := langSig.Get()
 				u.lang = v
 				code := ""
@@ -188,7 +188,7 @@ func (a *app) featurePrompt(feature string) {
 	a.promptSync(feature)
 	sectionTitleTip(i18n.T("Prompt"), i18n.T("VoxtMini adds the input, your dictionary and App enhancement's scene itself."))
 	promptSig := bindSig(a, &u.prompt)
-	in := ui.TextArea(promptSig)
+	in := uiTextArea(promptSig)
 	in.Key(p + "-prompt").Label(i18n.T("Prompt for %s", uitext.FeatureTitle(feature))).Style(style.MinHeight(px(t, 200))).OnFocus(func(focused bool) {
 		s, e := in.TextSelection()
 		u.caret, u.caretSet = [2]int{s, e}, true

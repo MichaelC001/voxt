@@ -94,7 +94,7 @@ func (a *app) page(p navPage) {
 func (a *app) notFoundPage(path string) {
 	pageHeader(i18n.T("Not found"), nil)
 	emptyState(icons.Magnifer, i18n.T("There is no page at %s.", path), "", func() {
-		ui.Button(i18n.T("Go to Home")).Key("go-home").OnClick(func() {
+		uiButton(i18n.T("Go to Home")).Key("go-home").OnClick(func() {
 			a.navigate("/home")
 		})
 	})

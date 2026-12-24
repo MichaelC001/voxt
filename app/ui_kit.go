@@ -22,6 +22,7 @@ package main
 //
 //	ui_kit.go      this: the overview
 //	ui_tokens.go   the design tokens (tok)
+//	ui_controls.go MyGo control wrappers with the unified control radius
 //	ui_buttons.go  buttons by rank, icon buttons and toggles, "⋯", play buttons
 //	ui_marks.go    text, marks and chips; notes on the page (banner, notice)
 //	ui_layout.go   the page header, cards, collapsible, form rows, search fields, empty states

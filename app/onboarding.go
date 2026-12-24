@@ -28,7 +28,6 @@ package main
 import (
 	"strings"
 
-	"github.com/egoist/mygo/ui"
 	"github.com/hehehai/VoxtMini/internal/i18n"
 	"github.com/hehehai/VoxtMini/internal/models"
 	"github.com/hehehai/VoxtMini/internal/session"
@@ -210,7 +209,7 @@ func (a *app) obGo(step int) {
 // onboardingRow is Settings → General's way back to the guide.
 func (a *app) onboardingRow() {
 	settingRow("setup-guide", i18n.T("Setup guide"), "", func() {
-		ui.Button(i18n.T("Open the setup guide")).Key("setup-guide-open").OnClick(func() {
+		uiButton(i18n.T("Open the setup guide")).Key("setup-guide-open").OnClick(func() {
 			a.openOnboarding()
 		})
 	})

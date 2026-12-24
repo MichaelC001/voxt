@@ -184,7 +184,7 @@ func (a *app) modelsToolbar(l modelsList) {
 	t := curTheme(c)
 	ui.Row().Key("models-toolbar").Style(s.Wrap(true), s.GapX(px(t, sp3)), s.GapY(px(t, sp2)), s.Align(s.Center)).Children(func() {
 		tabSig := bindSig(a, &a.mdTab)
-		ui.Segmented(tabSig, i18n.T("Speech models"), i18n.T("Language models")).Key("models-tab").Label(i18n.T("Kind of model")).Style(s.NoShrink(true)).OnChange(func() {
+		uiSegmented(tabSig, i18n.T("Speech models"), i18n.T("Language models")).Key("models-tab").Label(i18n.T("Kind of model")).Style(s.NoShrink(true)).OnChange(func() {
 			a.mdTab = tabSig.Get()
 			a.bump()
 		})

@@ -153,14 +153,14 @@ func (a *app) aeAppsDialog(g appctx.Group) {
 		ui.Row().Style(style.Gap(px(t, sp2)), style.Align(style.Center)).Children(func() {
 			a.formInput(&p.bundleIn).Placeholder("com.example.app").OnSubmit(addBundle).Key("ae-bundle-in").Label(i18n.T("Bundle ID")).
 				Style(style.Font("monospace"), style.Grow(1), style.MinWidth(0))
-			ui.Button(i18n.T("Add")).Key("ae-bundle-add").Label(i18n.T("Add the bundle ID")).Disabled(func() bool {
+			uiButton(i18n.T("Add")).Key("ae-bundle-add").Label(i18n.T("Add the bundle ID")).Disabled(func() bool {
 				id := strings.TrimSpace(bundleSig.Get())
 				return id == "" || strings.ContainsAny(id, " /")
 			}).OnClick(addBundle)
 		})
 	}, func() {
 		ui.Spacer()
-		ui.Button(i18n.T("Done")).Key("ae-apps-done").OnClick(func() {
+		uiButton(i18n.T("Done")).Key("ae-apps-done").OnClick(func() {
 			p.appsOpen = false
 			a.bump()
 		})
@@ -261,7 +261,7 @@ func (a *app) aeBrowsersDialog() {
 			ui.Row().Style(style.Gap(px(t, sp2)), style.Align(style.Center), style.Wrap(true)).Children(func() {
 				a.formInput(&p.brID).Placeholder("com.example.browser").Key("ae-br-id").Label(i18n.T("Bundle ID")).Style(style.Font("monospace"), style.Grow(1), style.Basis(px(t, 180)), style.MinWidth(0))
 				a.formInput(&p.brName).Placeholder(i18n.T("Name")).Key("ae-br-name").Label(i18n.T("Name")).Style(style.Width(px(t, 140)))
-				ui.Button(i18n.T("Add")).Key("ae-br-add").Label(i18n.T("Add the browser")).Disabled(func() bool {
+				uiButton(i18n.T("Add")).Key("ae-br-add").Label(i18n.T("Add the browser")).Disabled(func() bool {
 					id := strings.TrimSpace(brIDSig.Get())
 					return id == "" || strings.ContainsAny(id, " /") || appctx.IsBrowser(id, custom)
 				}).OnClick(func() {
@@ -280,7 +280,7 @@ func (a *app) aeBrowsersDialog() {
 			})
 		}, func() {
 			ui.Spacer()
-			ui.Button(i18n.T("Done")).Key("ae-browsers-done").OnClick(func() {
+			uiButton(i18n.T("Done")).Key("ae-browsers-done").OnClick(func() {
 				p.browsersOpen = false
 				a.bump()
 			})
@@ -296,7 +296,7 @@ func (a *app) aeDeleteDialog(g appctx.Group) {
 		ui.Text(i18n.T("Its apps and websites go back to the features' own rules. This cannot be undone."))
 	}, func() {
 		ui.Spacer()
-		ui.Button(i18n.T("Cancel")).Key("ae-del-cancel").AutoFocus().OnClick(func() {
+		uiButton(i18n.T("Cancel")).Key("ae-del-cancel").AutoFocus().OnClick(func() {
 			p.delAsk = false
 			a.bump()
 		})

@@ -151,7 +151,7 @@ func (a *app) historyPage() {
 	ui.Row().Style(s.Padding(px(t, sp1), px(t, sp6), px(t, sp3)), s.Gap(px(t, sp2)), s.Align(s.Center), s.NoShrink(true)).Children(func() {
 		tabs := []string{i18n.T("Transcribe"), i18n.T("Translate"), i18n.T("Rewrite")}
 		tabSig := bindSig(a, &h.tab)
-		ui.Segmented(tabSig, tabs...).Key("hist-tab").Label(i18n.T("Feature")).Style(s.NoShrink(true)).OnChange(func() {
+		uiSegmented(tabSig, tabs...).Key("hist-tab").Label(i18n.T("Feature")).Style(s.NoShrink(true)).OnChange(func() {
 			h.tab = tabSig.Peek()
 			h.sel = ""
 			a.loadHistory()

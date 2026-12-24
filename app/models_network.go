@@ -164,7 +164,7 @@ func (a *app) netTestRows() {
 	t := curTheme(c)
 	f := &a.netForm
 	ui.Row().Key("net-test").Style(style.Gap(px(t, sp2)), style.Align(style.Center)).Children(func() {
-		ui.Button(i18n.T("Test connection")).Key("net-test-run").Disabled(f.testing).OnClick(func() {
+		uiButton(i18n.T("Test connection")).Key("net-test-run").Disabled(f.testing).OnClick(func() {
 			a.testNetwork()
 		})
 		if f.testing {
@@ -280,7 +280,7 @@ func (a *app) networkDialog() {
 		a.netTestRows()
 	}, func() {
 		ui.Spacer()
-		ui.Button(i18n.T("Cancel")).Key("net-cancel").OnClick(func() {
+		uiButton(i18n.T("Cancel")).Key("net-cancel").OnClick(func() {
 			a.closeNetwork()
 		})
 		primaryButton(i18n.T("Save")).Key("net-save").OnClick(func() {

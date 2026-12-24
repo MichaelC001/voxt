@@ -76,7 +76,7 @@ func (a *app) obTryStep() {
 		target := session.TranslateTarget(a.prefs, i18n.Locale(), "")
 		sample := i18n.T("Let's go camping in the mountains this weekend; remember to bring a warm jacket and a torch.")
 		obSample("ob-sample", i18n.T("Sample text · into %s", uitext.TargetLanguageLabel(target)), sample, func() {
-			ui.Button(i18n.T("Translate this text")).Key("ob-translate-sample").Disabled(a.sess.State.Live()).OnClick(func() {
+			uiButton(i18n.T("Translate this text")).Key("ob-translate-sample").Disabled(a.sess.State.Live()).OnClick(func() {
 				a.obTry(sample)
 			})
 		})
@@ -121,7 +121,7 @@ func (a *app) obMoreStep() {
 					ui.Text(title).Style(s.FontWeight(600))
 					caption(about)
 					ui.Row().Children(func() {
-						ui.Button(button).Key(key + "-open").OnClick(func() {
+						uiButton(button).Key(key + "-open").OnClick(func() {
 							a.closeOnboarding()
 							a.navigate(path)
 						})

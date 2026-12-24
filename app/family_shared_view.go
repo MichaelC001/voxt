@@ -26,7 +26,7 @@ func (a *app) familyLine(key, other string, follow func(key string, on bool), di
 	follows := a.prefs.Family.Follows(key)
 	if slices.Contains(a.prefs.Family.Conflicts, key) && !follows {
 		notice("fam-conflict-"+keySuffix(key), noticeInfo, other, "", func() {
-			ui.Button(i18n.T("Use theirs")).Key("theirs").OnClick(func() {
+			uiButton(i18n.T("Use theirs")).Key("theirs").OnClick(func() {
 				follow(key, true)
 			})
 		}, dismiss)
