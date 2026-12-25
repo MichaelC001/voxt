@@ -133,6 +133,7 @@ func clone(s Settings) Settings {
 	s.MCP.Clients = slices.Clone(s.MCP.Clients)
 	for _, f := range s.Features.all() {
 		f.Hotkeys = slices.Clone(f.Hotkeys)
+		f.Prompts = maps.Clone(f.Prompts)
 	}
 	s.AppEnhancement.Browsers = slices.Clone(s.AppEnhancement.Browsers)
 	s.Family.Follow = maps.Clone(s.Family.Follow)

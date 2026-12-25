@@ -137,7 +137,7 @@ func (r *run) warmLLM() {
 func (r *run) transcribeInput(raw string) compose.Input {
 	f := r.settings.Features.Transcribe
 	return compose.Input{
-		Task: compose.Transcribe, Cleanup: f.Cleanup, Structure: f.Structure, TaskPrompt: f.Prompt,
+		Task: compose.Transcribe, Cleanup: f.Cleanup, Structure: f.Structure, TaskPrompt: f.Prompt, Prompts: f.Prompts,
 		MainLanguage: MainLanguage(r.settings, r.m.cfg.Locale()), OtherLanguages: r.settings.General.OtherLanguages, Text: raw,
 		Glossary: r.glossary(),
 		Scene:    r.composeScene(),

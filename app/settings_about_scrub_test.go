@@ -19,6 +19,7 @@ func TestBundleScrubbed(t *testing.T) {
 	prefs.Providers.LLM = []settings.Provider{{ID: "custom", Endpoint: "https://llm.example/v1?key=AIzaSecretSecretSecretSecretSecret12&x=1",
 		ExtraBody: `{"token":"tok-123456"}`, Prompt: "my private words"}}
 	prefs.Features.Transcribe.Prompt = "spell my boss's name Zhang"
+	prefs.Features.Rewrite.Prompts = map[string]string{"cleanup": "ask Li first"}
 	dir := t.TempDir()
 	logs := filepath.Join(dir, "logs")
 	os.MkdirAll(logs, 0o755)
@@ -40,12 +41,12 @@ func TestBundleScrubbed(t *testing.T) {
 		files[f.Name] = string(b)
 	}
 	s := files["settings.json"]
-	for _, secret := range []string{"AIzaSecret", "tok-123456", "my private words", "Zhang"} {
+	for _, secret := range []string{"AIzaSecret", "tok-123456", "my private words", "Zhang", "Li first"} {
 		if strings.Contains(s, secret) {
 			t.Errorf("settings.json holds %q:\n%s", secret, s)
 		}
 	}
-	for _, kept := range []string{`"custom"`, "https://llm.example/v1?key=REDACTED&x=1", `"<16 chars>"`, `"<26 chars>"`} {
+	for _, kept := range []string{`"custom"`, "https://llm.example/v1?key=REDACTED&x=1", `"<16 chars>"`, `"<26 chars>"`, `"cleanup": "<12 chars>"`} {
 		if !strings.Contains(s, kept) {
 			t.Errorf("settings.json lacks %q:\n%s", kept, s)
 		}

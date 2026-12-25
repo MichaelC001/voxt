@@ -1,0 +1,1 @@
+This is about reading the instruction only: the selected text changes only as the instruction asks.

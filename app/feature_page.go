@@ -5,13 +5,13 @@ package main
 // shortcuts (and, on Transcribe, the shared "paste the last result"),
 // Translate's and Rewrite's own settings (Translate's target language,
 // clean-up and card; Rewrite's instruction clean-up), the models it uses,
-// Transcribe's clean-up layers, the user's rules with a preview of the
-// whole prompt, and a Try area that runs a session whose result stays on
+// Transcribe's clean-up layers, the whole prompt, to read or, after
+// Edit, to change by layer, and a Try area that runs a session whose result stays on
 // the page. "Add a shortcut" is in the header.
 //
 // Every change goes through a.updateSettings, which also sends the
 // shortcuts to the helper again. A page keeps only what its controls
-// edit (the selects' labels, a custom shortcut being typed, the rules
+// edit (the selects' labels, a custom shortcut being typed, the prompts
 // before they are saved), set again from the settings when they change
 // elsewhere; each feature has its own (featureUI).
 
@@ -42,18 +42,14 @@ type featureUI struct {
 	asr, llm string
 	// lang is Translate's target select.
 	lang string
-	// prompt is the task prompt as typed; promptSeen what it was last
-	// set from (the saved prompt, or the built-in one); promptDirty an
-	// edit not saved yet, promptSeq which edit (its timer saves only the
-	// last one); caret the editor's last selection, in runes, where a
-	// variable goes (caretSet once it was focused).
-	prompt      string
-	promptSeen  string
-	promptDirty bool
-	promptSeq   int
-	caret       [2]int
-	caretSet    bool
-	preview     bool
+	// prompts are the prompt's layers as typed (compose.EditableLayers),
+	// shown while editing; layer is the one last focused, where a
+	// variable goes ("": the Task layer); promptSeq the last edit (its
+	// timer saves, not the earlier ones').
+	prompts   map[string]*promptEdit
+	editing   bool
+	layer     string
+	promptSeq int
 	// block says why the Try area's Start did not start.
 	block *sessionNotice
 }

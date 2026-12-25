@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 )
@@ -260,6 +262,9 @@ func (a *app) toast(msg string) {
 // quit releases what the app holds; it runs in App.OnQuit, before the
 // library closes.
 func (a *app) quit() {
+	if fn := a.takePrompts(); fn != nil { // feature_prompts.go: typed just now; saved here, before the store closes
+		a.settings.Update(context.Background(), fn)
+	}
 	a.memWatch.Store(nil)
 	a.closeIntegrations() // integrations_link.go
 	a.closeSessions()     // session_link.go

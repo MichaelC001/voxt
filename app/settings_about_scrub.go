@@ -46,7 +46,11 @@ func scrubValue(key string, v any) any {
 	switch v := v.(type) {
 	case map[string]any:
 		for k, x := range v {
-			v[k] = scrubValue(k, x)
+			name := k
+			if strings.Contains(strings.ToLower(key), "prompt") {
+				name = key // the prompts by layer: each is the user's words too
+			}
+			v[k] = scrubValue(name, x)
 		}
 		return v
 	case []any:

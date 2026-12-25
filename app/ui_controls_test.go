@@ -284,12 +284,15 @@ func TestControlRadiiOnAppPages(t *testing.T) {
 		t.Fatal("/settings/general: App language select not found")
 	}
 
-	// Transcribe page: model Select + prompt TextArea.
+	// Transcribe page: model Select + prompt TextArea (while editing).
 	a.settingsOpen = false
+	tt.Resize(1120, 1400) // the text areas are below the switches
+	goPage("/transcribe")
+	click(t, tt, "Edit")
 	img = goPage("/transcribe")
 	var checkedSelect, checkedArea bool
 	for _, acc := range tt.AccessAll() {
-		if acc.Bounds.W < 24 || acc.Bounds.H < 20 || acc.Bounds.Y+acc.Bounds.H > 740 {
+		if acc.Bounds.W < 24 || acc.Bounds.H < 20 || acc.Bounds.Y+acc.Bounds.H > 1380 {
 			continue
 		}
 		if acc.Role == ui.RolePopUpButton && !checkedSelect {

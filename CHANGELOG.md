@@ -4,11 +4,21 @@ All notable changes to VoxtMini. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-25
+
+### Changed
+
+- **Prompts:** Transcribe, Translate and Rewrite now show the whole prompt that is sent to the language model, read-only. Click **Edit** to change it layer by layer: the role, the clean-up rules, structure or format, and the task. Each layer has its own reset, and existing custom prompts keep working. The input and output rules, your dictionary and App enhancement's scene are still added by VoxtMini.
+
 ### Fixed
 
 - With Chinese as the main language, clean-up could write a different time from the one spoken: “下午三点四十” (3:40 pm) became 14:30. Clock times now stay as spoken.
 
 ### 中文
+
+#### 变更
+
+- **提示词：** 转录、翻译和转写页现在直接显示发给语言模型的完整提示词，默认只读。点“编辑”后可以逐层修改：角色、清理规则、结构或格式、任务；每一层可以单独恢复默认，以前自定义的提示词继续有效。输入说明、输出格式、词典和应用增强的场景仍由 VoxtMini 自动加上。
 
 #### 修复
 

@@ -21,10 +21,10 @@ func TestMergeRules(t *testing.T) {
 	}
 	MergeRules(&s)
 	f := s.Features
-	if f.Transcribe.Prompt != compose.DefaultPrompt(compose.Transcribe, compose.English)+"\n\nWrite numbers as digits." || f.Transcribe.Rules != "" {
+	if f.Transcribe.Prompt != compose.DefaultPrompt(compose.Transcribe, compose.LayerTask, compose.English)+"\n\nWrite numbers as digits." || f.Transcribe.Rules != "" {
 		t.Errorf("transcribe %q", f.Transcribe.Prompt)
 	}
-	if f.Translate.Prompt != compose.DefaultPrompt(compose.Translate, compose.Chinese)+"\n\n术语保留英文。" {
+	if f.Translate.Prompt != compose.DefaultPrompt(compose.Translate, compose.LayerTask, compose.Chinese)+"\n\n术语保留英文。" {
 		t.Errorf("translate %q", f.Translate.Prompt)
 	}
 	if f.Rewrite.Prompt != "" || f.Rewrite.Rules != "" {
@@ -39,7 +39,7 @@ func TestMergeRules(t *testing.T) {
 	// The main language picks the set, whatever the rules' language.
 	zh, _ := settings.Migrate([]byte(`{"version":4,"general":{"mainLanguage":"zh"},"features":{"rewrite":{"prompt":"no emoji"}}}`))
 	MergeRules(&zh)
-	if !strings.HasPrefix(zh.Features.Rewrite.Prompt, compose.DefaultPrompt(compose.Rewrite, compose.Chinese)) {
+	if !strings.HasPrefix(zh.Features.Rewrite.Prompt, compose.DefaultPrompt(compose.Rewrite, compose.LayerTask, compose.Chinese)) {
 		t.Errorf("zh %q", zh.Features.Rewrite.Prompt)
 	}
 }

@@ -1,17 +1,12 @@
 package main
 
 import (
-	"image/png"
-	"os"
-	"path/filepath"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/hehehai/VoxtMini/internal/asr"
-	"github.com/hehehai/VoxtMini/internal/compose"
 	"github.com/hehehai/VoxtMini/internal/helper/proto"
 	"github.com/hehehai/VoxtMini/internal/hotkey"
 	"github.com/hehehai/VoxtMini/internal/i18n"
@@ -48,7 +43,7 @@ func TestTranscribePageRenders(t *testing.T) {
 		"Paste the last result", "⌃⌥V",
 		"Models", "No speech model installed.", "Open Models",
 		"Clean-up", "Clean up with a language model", "Basic clean-up", "Structure",
-		"Prompt", "{{USER_MAIN_LANGUAGE}}", "{{APP_NAME}}", "Show the full prompt",
+		"Prompt", "Edit", "System prompt", "User message (an example)",
 		"Try it", "Start",
 	} {
 		if !has(tt, s) {
@@ -224,52 +219,6 @@ func TestTranscribeServicesAndSwitches(t *testing.T) {
 	}
 }
 
-// TestTranscribePrompt: the editor shows the built-in prompt; an edit
-// replaces it and is saved when the field loses focus; a variable goes in
-// at the caret; Reset brings the built-in one back (saved as "").
-func TestTranscribePrompt(t *testing.T) {
-	a, tt := trTester(t)
-	u := a.fui(hotkey.Transcribe)
-	def := compose.DefaultPrompt(compose.Transcribe, compose.English)
-	if frames(tt); u.prompt != def {
-		t.Fatalf("editor %q", u.prompt)
-	}
-	click(t, tt, "Prompt for Transcribe")
-	tt.Key(ui.Ctrl, ui.KeyEnd)
-	tt.Type(" Write numbers as digits in ")
-	frames(tt)
-	if !u.promptDirty {
-		t.Fatal("not dirty after typing")
-	}
-	click(t, tt, "Insert {{USER_MAIN_LANGUAGE}}") // leaves the field: saved, then the variable at the caret
-	want := def + " Write numbers as digits in {{USER_MAIN_LANGUAGE}}"
-	if p := a.lib.settings.Get().Features.Transcribe.Prompt; p != want {
-		t.Fatalf("prompt %q", p)
-	}
-	// The preview has the prompt, with the variable filled in, and the
-	// app's output contract after it.
-	click(t, tt, "Show the full prompt")
-	text := strings.Join(tt.Texts(), "\n")
-	if !strings.Contains(text, "Write numbers as digits in English") || !strings.Contains(text, "Output: only the final text") {
-		t.Errorf("preview: %q", tt.Texts())
-	}
-	click(t, tt, "Reset to default")
-	if p := a.lib.settings.Get().Features.Transcribe.Prompt; p != "" || u.prompt != def {
-		t.Fatalf("reset: %q %q", p, u.prompt)
-	}
-	// A change elsewhere shows; the built-in prompt follows the main language.
-	a.updateSettings(func(s *settings.Settings) { s.Features.Transcribe.Prompt = "Be brief." })
-	frames(tt)
-	if u.prompt != "Be brief." {
-		t.Errorf("not set from the settings: %q", u.prompt)
-	}
-	a.updateSettings(func(s *settings.Settings) { s.Features.Transcribe.Prompt, s.General.MainLanguage = "", "zh" })
-	frames(tt)
-	if u.prompt != compose.DefaultPrompt(compose.Transcribe, compose.Chinese) {
-		t.Errorf("main language: %q", u.prompt)
-	}
-}
-
 // clickSwitch clicks the switch of the setting row titled title: at
 // the row's right end (the switch has the title as its label too, and a
 // click on a label finds the title's text first).
@@ -292,10 +241,10 @@ func trySnapshot(a *app, st session.State) session.Snapshot {
 	switch st {
 	case session.Recording:
 		s.Levels = []float64{0.1, 0.3, 0.6, 0.9, 0.5, 0.2, 0.4, 0.7, 0.3, 0.1}
-		s.Partial = "so the meeting moves to Thursday"
+		s.Partial = "so the launch moves to Thursday"
 	case session.Done:
 		s.StoppedAt = now
-		s.Raw = "um so the meeting moves to Thursday at three, no, at four"
+		s.Raw = "um so the launch moves to Thursday at three, no, at four"
 		s.Result = "The meeting moves to Thursday at four."
 		s.ASR = session.Model{Name: "Doubao (Volcengine)"}
 		s.LLM = session.Model{Name: "DeepSeek"}
@@ -320,7 +269,7 @@ func TestTranscribeTry(t *testing.T) {
 	a.navigate("/transcribe")
 
 	a.sessionChanged(trySnapshot(a, session.Recording))
-	for _, s := range []string{"so the meeting moves to Thursday", "Stop", "Cancel", "0:03"} {
+	for _, s := range []string{"so the launch moves to Thursday", "Stop", "Cancel", "0:03"} {
 		if !has(tt, s) {
 			t.Errorf("recording: no %q in %q", s, tt.Texts())
 		}
@@ -337,7 +286,7 @@ func TestTranscribeTry(t *testing.T) {
 		t.Errorf("composing: %q", tt.Texts())
 	}
 	a.sessionChanged(trySnapshot(a, session.Done))
-	for _, s := range []string{"The meeting moves to Thursday at four.", "As recognised", "um so the meeting moves to Thursday at three, no, at four",
+	for _, s := range []string{"The meeting moves to Thursday at four.", "As recognised", "um so the launch moves to Thursday at three, no, at four",
 		"Recording 3.2 s · Recognition 0.8 s · Clean-up 1.1 s · Total 5.3 s · Doubao (Volcengine), DeepSeek", "Try again"} {
 		if !has(tt, s) {
 			t.Errorf("done: no %q in %q", s, tt.Texts())
@@ -355,7 +304,7 @@ func TestTranscribeTry(t *testing.T) {
 	n := trySnapshot(a, session.Recording)
 	n.ID, n.Try = "real", false
 	a.sessionChanged(n)
-	if has(tt, "so the meeting moves to Thursday") || !has(tt, "A transcription is running.") {
+	if has(tt, "so the launch moves to Thursday") || !has(tt, "A transcription is running.") {
 		t.Errorf("a shortcut's session shows: %q", tt.Texts())
 	}
 }
@@ -375,58 +324,6 @@ func transcribeShots(a *app, tt *ui.Tester, save func(string)) {
 		save("page-transcribe-try-" + string(st))
 	}
 	a.sessionChanged(session.Snapshot{Rev: a.sess.Rev + 1})
-}
-
-// TestTranscribeFullPage renders the whole feature pages (a tall window)
-// with a done try and the preview open, for looking at them:
-//
-//	VOXTMINI_SNAPSHOTS=/tmp/shots go test -run TestTranscribeFullPage .
-func TestTranscribeFullPage(t *testing.T) {
-	out := os.Getenv("VOXTMINI_SNAPSHOTS")
-	if out == "" {
-		t.Skip("set VOXTMINI_SNAPSHOTS to a directory")
-	}
-	os.MkdirAll(out, 0o755)
-	w, _ := snapshotSize()
-	for _, feature := range []string{hotkey.Transcribe, hotkey.Translate, hotkey.Rewrite} {
-		for _, dark := range []bool{false, true} {
-			a, tt := trTester(t)
-			a.navigate("/" + feature)
-			tt.Resize(float32(w), 2600)
-			tt.SetDark(dark)
-			readyModels(a)
-			if feature == hotkey.Transcribe {
-				a.updateSettings(func(s *settings.Settings) {
-					s.Features.Transcribe.Hotkeys = append(s.Features.Transcribe.Hotkeys, settings.Hotkey{Keys: "Fn+Shift", Trigger: settings.TriggerDouble}, settings.Hotkey{Keys: "K"})
-				})
-			}
-			frames(tt)
-			if feature == hotkey.Transcribe {
-				a.fui(feature).rows[1].custom = true
-			}
-			a.fui(feature).preview = true
-			s := trySnapshot(a, session.Done)
-			s.Kind = featureKind(feature)
-			switch feature {
-			case hotkey.Translate:
-				s.Raw, s.Result, s.TargetLanguage = "嗯 会议改到周四下午四点", "The meeting moves to Thursday at 4 pm.", "en"
-			case hotkey.Rewrite:
-				s.Raw, s.Title, s.Result = "write a short note saying I will be late", "Running late", "Sorry, I'm running about ten minutes late. Start without me."
-			}
-			a.sessionChanged(s)
-			frames(tt)
-			name := "page-" + feature + "-full-light.png"
-			if dark {
-				name = "page-" + feature + "-full-dark.png"
-			}
-			f, err := os.Create(filepath.Join(out, name))
-			if err != nil {
-				t.Fatal(err)
-			}
-			png.Encode(f, tt.Image())
-			f.Close()
-		}
-	}
 }
 
 // TestSectionTitleAdd: App enhancement's "Add apps" sits on its

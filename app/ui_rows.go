@@ -118,13 +118,13 @@ func sectionTitleTip(title, tip string) {
 // sectionTitleAdd is sectionTitleTip with a small Add button on the
 // right of its row, for a card of items below it (App enhancement's apps), so
 // the card holds only its items. It reports a click.
-//
-// The row is as wide as the card. As the title starts on the card's left
-// edge, the button's label ends on its right edge: the button's right
-// padding and hairline hang past it (its hover face shows in the page's
-// margin). Its height past the ⓘ's 18 hangs out above and below, so the
-// row stands as tall as sectionTitleTip's and the title does not move.
 func sectionTitleAdd(key, title, tip, add string, onClick func()) {
+	sectionTitleAction(key, title, tip, icons.Add, add, onClick)
+}
+
+// sectionTitleAction is sectionTitleTip with a small button on the right
+// of its row (rowEndButton), for what the section below it can do.
+func sectionTitleAction(key, title, tip string, ic icons.Icon, label string, onClick func()) {
 	c := ui.Current()
 	t := curTheme(c)
 	ui.Row().Style(s.Gap(px(t, 6)), s.Align(s.Center), s.Margin(px(t, sp2), 0, 0, 0)).Children(func() {
@@ -132,10 +132,22 @@ func sectionTitleAdd(key, title, tip, add string, onClick func()) {
 			labelTip(sectionTitleText(title).Style(s.SingleLine(true), s.NoShrink(true)), title, px(t, fsCaption), 600, tip).Style(s.NoShrink(true))
 		})
 		ui.Spacer()
-		quietButton(icons.Add, add).Key(key).Style(s.Margin(px(t, -3.5), -titleAddHang(t), px(t, -3.5), 0)).OnClick(onClick)
+		rowEndButton(ic, label).Key(key).OnClick(onClick)
 	})
 }
 
-// titleAddHang is how far sectionTitleAdd's button hangs past the card's
+// rowEndButton is a quietButton at the end of a title's row over a card.
+//
+// The row is as wide as the card. As the title starts on the card's left
+// edge, the button's label ends on its right edge: the button's right
+// padding and hairline hang past it (its hover face shows in the page's
+// margin). Its height past the ⓘ's 18 hangs out above and below, so the
+// row stands as tall as sectionTitleTip's and the title does not move.
+func rowEndButton(ic icons.Icon, label string) ui.Element {
+	t := curTheme(ui.Current())
+	return quietButton(ic, label).Style(s.Margin(px(t, -3.5), -titleAddHang(t), px(t, -3.5), 0))
+}
+
+// titleAddHang is how far rowEndButton hangs past the card's
 // right edge: quietButton's right padding and its hairline.
 func titleAddHang(t *ui.Theme) float32 { return px(t, 10) + 1 }

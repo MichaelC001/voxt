@@ -174,11 +174,15 @@ type Feature struct {
 	Hotkeys []Hotkey `json:"hotkeys,omitempty"`
 	ASR     string   `json:"asr,omitempty"`
 	LLM     string   `json:"llm,omitempty"`
-	// Prompt is the feature's task prompt as the user edited it, which
+	// Prompt is the prompt's Task layer as the user edited it, which
 	// replaces the built-in one (compose.DefaultPrompt); "" = the
 	// built-in one. Before version 5 it held rules added to the built-in
 	// prompt: Migrate moves them to Rules.
 	Prompt string `json:"prompt,omitempty"`
+	// Prompts are the other layers the user edited, by their key
+	// (compose.LayerRole, LayerCleanup…); a missing one is the built-in
+	// one, an unknown key means nothing.
+	Prompts map[string]string `json:"prompts,omitempty"`
 	// Rules are version 4's rules ("Your rules") until the app merges
 	// them into Prompt at start (session.MergeRules); "" afterwards.
 	Rules string `json:"rules,omitempty"`

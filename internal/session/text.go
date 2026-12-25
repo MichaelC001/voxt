@@ -64,7 +64,7 @@ func MergeRules(s *settings.Settings) {
 		}
 		base := strings.TrimSpace(f.Prompt)
 		if base == "" {
-			base = compose.DefaultPrompt(task, compose.TemplateSet(main))
+			base = compose.DefaultPrompt(task, compose.LayerTask, compose.TemplateSet(main))
 		}
 		f.Prompt = base + "\n\n" + rules
 	}

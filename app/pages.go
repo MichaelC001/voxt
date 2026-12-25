@@ -36,6 +36,7 @@ func (a *app) pageShown(path string) {
 	if path != modelsPath {
 		a.memWatch.Store(nil)
 	}
+	a.closePrompts()         // feature_prompts.go: what was typed is kept, the page read-only again
 	a.forgetScrolls("page/") // a page shown anew starts at its top
 	if path != "/app-enhancement" {
 		a.dropIcons() // appicons.go: no list shows them now

@@ -72,7 +72,7 @@ func TestTryKeepsAMenuOpen(t *testing.T) {
 		t.Errorf("the try's live parts bumped the window %d times", a.rev.Peek()-revs)
 	}
 	stillShows(t, tt, "a try recording", menu)
-	if !has(tt, "so the meeting moves to Thursday at four") {
+	if !has(tt, "so the launch moves to Thursday at four") {
 		t.Errorf("the live text did not follow: %q", firstTexts(tt))
 	}
 }

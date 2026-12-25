@@ -62,16 +62,17 @@ func TestTranslatePage(t *testing.T) {
 	if hs := a.lib.settings.Get().Features.Translate.Hotkeys; len(hs) != 2 || hs[1].Keys != "RightCommand" {
 		t.Errorf("shortcuts %+v", hs)
 	}
-	click(t, tt, "Prompt for Translate")
+	click(t, tt, "Edit")
+	click(t, tt, "Prompt for Task")
 	tt.Key(ui.Ctrl, ui.KeyEnd)
 	tt.Type(" Use British spelling.")
-	click(t, tt, "Show the full prompt")
-	want := compose.DefaultPrompt(compose.Translate, compose.English) + " Use British spelling."
+	click(t, tt, "Done")
+	want := compose.DefaultPrompt(compose.Translate, compose.LayerTask, compose.English) + " Use British spelling."
 	if p := a.lib.settings.Get().Features.Translate.Prompt; p != want || a.lib.settings.Get().Features.Transcribe.Prompt != "" {
 		t.Errorf("prompt %q", p)
 	}
-	if !has(tt, "Spoken text, as below; selected text is translated without the clean-up and keeps its form.") {
-		t.Errorf("preview %q", firstTexts(tt))
+	if _, ok := tt.Find(promptTip(hotkey.Translate)); !ok {
+		t.Error("no prompt tip")
 	}
 	// Ready services: no notices.
 	readyModels(a)
@@ -104,9 +105,8 @@ func TestRewritePage(t *testing.T) {
 	if has(tt, "Long answers in the card") {
 		t.Error("the card's length setting is back: every answer goes to the card")
 	}
-	click(t, tt, "Show the full prompt")
-	if !has(tt, "With a selection, as below; with nothing selected the model writes from the instruction and answers with a title and the text.") {
-		t.Errorf("preview %q", firstTexts(tt))
+	if _, ok := tt.Find(promptTip(hotkey.Rewrite)); !ok {
+		t.Error("no prompt tip")
 	}
 	// A try that is blocked says why, here.
 	click(t, tt, "Start a try")
