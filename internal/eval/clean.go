@@ -163,6 +163,20 @@ func copied(out, input, example string) bool {
 	return false
 }
 
+// SharedRun is the first n tokens in a row that a and b share, "" for
+// none.
+func SharedRun(a, b string, n int) string {
+	x, y := Tokens(a), Tokens(b)
+	for i := 0; i+n <= len(x); i++ {
+		for j := 0; j+n <= len(y); j++ {
+			if slices.Equal(x[i:i+n], y[j:j+n]) {
+				return strings.Join(x[i:i+n], " ")
+			}
+		}
+	}
+	return ""
+}
+
 // cjkShare is the share of text's tokens that are Chinese (Japanese,
 // Korean) characters.
 func cjkShare(text string) float64 {

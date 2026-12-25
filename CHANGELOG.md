@@ -4,6 +4,16 @@ All notable changes to VoxtMini. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Fixed
+
+- With Chinese as the main language, clean-up could write a different time from the one spoken: “下午三点四十” (3:40 pm) became 14:30. Clock times now stay as spoken.
+
+### 中文
+
+#### 修复
+
+- 主要语言是中文时，整理可能把时间写错，例如把“下午三点四十”写成 14:30。现在时间照说的原样保留。
+
 ## [0.1.1] - 2026-12-24
 
 ### Added

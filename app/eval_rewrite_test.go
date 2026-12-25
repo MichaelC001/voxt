@@ -22,6 +22,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/hehehai/VoxtMini/internal/compose"
+	"github.com/hehehai/VoxtMini/internal/eval"
 	"github.com/hehehai/VoxtMini/internal/llm"
 	"github.com/hehehai/VoxtMini/internal/llmrt"
 )
@@ -170,7 +171,7 @@ func checkRewrite(c rewriteCase, text string) (string, []string) {
 	if c.shorter && utf8.RuneCountInString(out) >= utf8.RuneCountInString(c.text) {
 		faults = append(faults, "not shorter")
 	}
-	if c.list && listItems(out) < 3 {
+	if c.list && eval.ListItems(out) < 3 {
 		faults = append(faults, "no list")
 	}
 	for _, p := range []string{"sure", "here is", "here's", "certainly", "以下是", "好的", "当然"} {
@@ -198,19 +199,6 @@ func hanShare(text string) float64 {
 		return 0
 	}
 	return float64(han) / float64(letters)
-}
-
-// listItems counts the lines that start like a list's items.
-func listItems(text string) int {
-	n := 0
-	for _, l := range strings.Split(text, "\n") {
-		l = strings.TrimSpace(l)
-		if strings.HasPrefix(l, "- ") || strings.HasPrefix(l, "* ") || strings.HasPrefix(l, "• ") ||
-			len(l) > 2 && l[0] >= '1' && l[0] <= '9' && (l[1] == '.' || l[1] == ')') {
-			n++
-		}
-	}
-	return n
 }
 
 func rewriteReport(results []rewriteResult, quick bool) string {

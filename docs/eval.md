@@ -114,6 +114,25 @@ normal full-decode path.
   - "UI" in `mix-4` sometimes comes out as 友爱.
 - **The speech sample** `testdata/speech/sample-zh-en.wav` was made again the same way. The old take said "Auralink"; the new one says "VoxtMini", as its golden text does, though its voice says it close to "Fox New", which is what both models write, even with the dictionary.
 
+### Text-only cases (`testdata/eval/texts.json`)
+
+112 more cases test the wording of the built-in prompts. They have no audio and are kept apart from the clips: only `TestEvalPrompts` runs them, on what a speech model would have written. Each has its text, a right answer, and checks (`eval.CheckText`): phrases it must have, must not have or must have once, numbers it must have digit for digit, its language and its shape.
+
+| group | cases | what |
+|---|---|---|
+| `thinking` | 10 | thinking aloud (哎, 怎么说呢, "let me think") and repeated words |
+| `correction` | 7 | a correction with its cue (哦不是, 我是说, "actually no", "wait, no") |
+| `spelling` | 7 | a name and how it is written (弓长张, "J-O-N, no H") |
+| `number` | 13 | counts, money, times; words such as 一下 and 一五一十 that are not numbers; phone, card and order numbers that must keep every digit |
+| `instruction` | 14 | short dictations that read like an instruction (简洁一点, "make it shorter"): neither carried out nor answered with the example |
+| `translate` | 9 | spoken English into Chinese with Chinese as the main language, and the reverse |
+| `structure` | 7 | with Structure on: transitions (paragraphs), enumerated items (a list), one sentence (as it is) |
+| `question` | 7 | Rewrite asked about the selection (这句话什么意思, "is this right"): an answer in the instruction's language |
+| `rewrite` | 4 | an instruction that does want the selection rewritten |
+| `control` | 11 | 那个, 然后, 就是, "like", "let me think" where they mean something, 看看, and a comparison that is no correction |
+
+No case shares five words in a row with a prompt (`TestPromptTexts`).
+
 ### Scores (`internal/eval`)
 
 - **Error rate.** Both texts are normalised first: full-width characters, case, Chinese numerals as digits ("三百五十" = "350"), English number words ("twelve" = 12), and punctuation and fillers dropped from both sides. The error rate is then edits over the reference's tokens. A token is a Chinese character or a Latin word. So the rate is a CER on Chinese, a WER on English, and both on mixed speech.
@@ -152,8 +171,18 @@ The tests are:
 - `TestEvalLLM` and `TestEvalGlossary`: `eval_llm_test.go` and `eval_glossary_test.go`;
 - `TestEvalLong` (the long clips: Transcribe whole and in pieces, the prompt cache's hits, long spoken Translate; the full eval only): `eval_long_test.go`;
 - `TestEvalRewrite` (Rewrite on 8 cases, F1): `eval_rewrite_test.go`;
+- `TestEvalPrompts` (the prompts' wording on the text-only cases): `eval_prompts_test.go`;
 - `TestEvalAppEnhancement` and `TestEvalDictionary`: `eval_e2e_test.go`;
 - `TestEvalDictASR` and `TestEvalDictLLM` (the dictionary's echo and worth, #24; `VOXTMINI_EVAL_ASR` picks the speech models): `eval_dictasr_test.go`, `eval_dictllm_test.go`, with the dictionaries in `eval_dict_test.go`.
+
+To compare two wordings of the prompts, run `TestEvalPrompts` on each commit, with a folder of its own:
+
+```sh
+… VOXTMINI_EVAL=1 VOXTMINI_LLM=$HOME/voxtmini-runtime/llm/voxtmini-llm VOXTMINI_EVAL_LLM=llm.balanced,llm.fast \
+  VOXTMINI_EVAL_REPEAT=3 VOXTMINI_EVAL_OUT=build/eval-new go test -count=1 -timeout 2h -run '^TestEvalPrompts$' -v ./app
+```
+
+`VOXTMINI_EVAL_REPEAT` asks each case that many times, each with another seed (default 1). It matters where the model samples (Rewrite); Qwen3.5's clean-up and translation are greedy and answer the same again. `VOXTMINI_EVAL_ONLY` takes case ids or groups. `prompts.md` has a row for each group and every answer; `prompts.json` has each request with its case, model, run, answer, verdict (`ok`, `faults` by kind) and times, and a digest of the prompts (`prompts`) that tells the wordings apart. No floor: a case is a comparison, not a target.
 
 The language-model tests also write the process's memory after each model's chats (`llm.md`: load time, footprint and its peak, MLX's peak).
 
@@ -249,6 +278,23 @@ The faults without the example were the self-corrections kept and "uh" left in. 
 - `llm.balanced`'s translations go from 4 to 6 of 6. Its clean-ups stay at 18 of 20, a little closer to the expected text.
 - It costs about 80–160 ms more of the first token: the example is about 60 more prompt tokens.
 - compose's golden prompts show the turn (`internal/compose/testdata/golden`).
+
+### The prompts' wording (2026-12-25, `TestEvalPrompts`)
+
+Voxt's clean-up rules in sglang-omni, tried on our local models, and a wrong time. Mac mini M4, 112 text-only cases, three times each. Transcribe and Translate are greedy, so the three answers are nearly always the same: read this as 112 cases, where a few more or fewer right may be chance.
+
+| wording | `llm.balanced` | `llm.fast` | wrong clock times |
+| --- | --- | --- | --- |
+| before | 88.7 | 66.3 | `llm.balanced`: 1 |
+| the example time written as 下午2:30, not 14:30 | 88.7 | 64.3 | `llm.fast`: 2 |
+| **clock times kept as said** | **88.7** | **67.3** | **none** |
+| the same, with Voxt's rules for thinking aloud, repeats, numbers and questions about a selection | 91.7 | 66.0 | none |
+
+- **The wrong time**: the Chinese rules had the example “下午两点半”写成“14:30”, and `llm.balanced` wrote 下午三点四十到五点半 as 14:30 到 17:30. With another example `llm.fast`, which had left times alone, wrote 上午九点十分 as 9:50 and 下午一点到三点半 as 1:30. So times are no longer converted.
+- **Voxt's rules are left out**: the gain on `llm.balanced` is within chance, and it then kept "um" and "you know" in English speech with Chinese as the main language (8 of 8 clips without a fault, then 6). Voxt measured its gain on a cloud model.
+- **The example in the system prompt** (an earlier round, 89 cases) made `llm.balanced` keep more fillers, and `llm.fast` wrote `</think>` and the text twice on four cases. Neither model ever copied the example, which is what the move is for.
+- **The rule for spelled-out names** (the same round) removed the spelling but often kept the wrong name (Caitlin, C-A-I-T-L-Y-N → Caitlin).
+- **Still wrong**: `llm.fast` garbles a phone number said digit by digit in one case of three, and with Chinese as the main language it translates about half of the English clips.
 
 ### Long dictation (two clips, 95–104 s; M3b, `TestEvalLong`)
 

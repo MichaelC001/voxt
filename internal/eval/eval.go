@@ -5,7 +5,8 @@
 // for English, both in mixed speech), the dictionary's terms recognised,
 // and checks of a language model's clean-up (fillers removed,
 // self-corrections applied, nothing invented, the prompt's example not
-// copied). The runs themselves are tests on a Mac (eval_*_test.go in
+// copied). Beside the clips are text-only cases of the prompts' wording
+// (texts.json, Text), which have no audio. The runs themselves are tests on a Mac (eval_*_test.go in
 // package main, VOXTMINI_EVAL=1); the numbers are in docs/eval.md.
 //
 // Imports: asr.
